@@ -12,6 +12,200 @@ def fake_windows_storage(name, raw):
         raise OSError("Invalid test data") from e
 
 
+class FakeMicrophones:
+    def __init__(self, names, default=0):
+        from types import SimpleNamespace
+        self.default = SimpleNamespace(hostapi=0)
+        self.devices, self.default_input = names, default
+        self.streams, self.attempts, self.fail, self.refreshes = [], [], set(), 0
+
+    def query_hostapis(self):
+        return [{"name": "Windows WASAPI", "devices": range(len(self.devices)), "default_input_device": self.default_input}]
+
+    def query_devices(self):
+        return [{"name": name, "max_input_channels": 1} for name in self.devices]
+
+    def _terminate(self):
+        assert all(stream.closed for stream in self.streams)
+        self.refreshes += 1
+
+    def _initialize(self):
+        pass
+
+    def InputStream(self, *, device, callback, finished_callback, **kwargs):
+        name = self.devices[device]
+        self.attempts.append(name)
+
+        class Stream:
+            closed = False
+
+            def start(stream):
+                if name in self.fail:
+                    raise OSError(name)
+
+            def close(stream):
+                stream.closed = True
+
+            def feed(stream, value, size=800):
+                assert not stream.closed
+                callback(np.full((size, 1), value, np.float32), size, None, None)
+
+            def fail(stream):
+                finished_callback()
+
+        stream = Stream()
+        self.streams.append(stream)
+        return stream
+
+
+class MicrophoneTests(unittest.TestCase):
+    def setUp(self):
+        from boltype.recorder import Microphones, Recorder
+        self.now = 0
+        self.audio = FakeMicrophones(["Built in", "Headset", "Stereo Mix"])
+        self.inputs = Microphones(self.audio, self.fail)
+        self.r = Recorder(lambda _: None, clock=lambda: self.now)
+        self.inputs.open(self.r, "Headset")
+
+    def test_silent_or_no_frames_from_start(self):
+        self.now = 1.49
+        self.assertEqual(self.r.warning(), "")
+        self.now = 1.5
+        self.assertEqual(self.r.warning(), "Your microphone sends no sound")
+        self.r.stream.feed(0)
+        self.assertEqual(self.r.warning(), "Your microphone sends no sound")
+        self.r.stream.feed(0.001)
+        self.assertEqual(self.r.warning(), "")
+
+    def test_pauses_after_speech(self):
+        self.r.stream.feed(0.1)
+        self.now = 8
+        self.r.stream.feed(0, 8 * RATE)
+        self.assertEqual(self.r.warning(), "")
+        self.r.stream.feed(0.001, 4 * RATE)
+        self.assertEqual(self.r.warning(), "")
+
+    def test_quiet_sound(self):
+        for _ in range(79):
+            self.now += .05
+            self.r.stream.feed(0.001)
+        self.assertEqual(self.r.warning(), "")
+        self.now += .05
+        self.r.stream.feed(0.001)
+        self.assertEqual(self.r.warning(), "I can hardly hear you")
+        self.r.stream.feed(0.1)
+        self.assertEqual(self.r.warning(), "")
+
+    def test_disconnect_keeps_each_sample_once(self):
+        old = self.r.stream
+        old.feed(0.1, 11 * RATE)
+        first = self.r.take()
+        old.fail()
+        self.assertTrue(self.r.lost())
+        self.audio.devices = ["Built in", "Stereo Mix"]
+        self.inputs.recover(self.r)
+        self.assertTrue(old.closed)
+        self.assertEqual(self.r.name, "Built in")
+        self.assertFalse(self.r.lost())
+        self.r.stream.feed(0.2, RATE)
+        tail = self.r.take(True)
+        np.testing.assert_array_equal(np.concatenate([first, tail]),
+                                      np.repeat(np.array([0.1, 0.2], np.float32), [11 * RATE, RATE]))
+
+    def test_missing_choice_and_return(self):
+        self.inputs.close(self.r)
+        self.audio.devices = ["Stereo Mix", "Built in", "Microsoft Sound Mapper", "Primary Sound Capture Driver"]
+        self.inputs.open(self.r, "Headset", refresh=True)
+        self.assertEqual(self.r.name, "Built in")
+        self.assertEqual(self.audio.attempts, ["Headset", "Built in"])
+        self.inputs.close(self.r)
+        self.audio.devices.append("Headset")
+        self.inputs.open(self.r, "Headset", refresh=True)
+        self.assertEqual(self.r.name, "Headset")
+
+    def test_no_real_input_keeps_recorded_audio(self):
+        self.r.stream.feed(.1, RATE)
+        self.r.stream.fail()
+        self.audio.devices = ["Stereo Mix", "Microsoft Sound Mapper", "Primary Sound Capture Driver"]
+        with self.assertRaisesRegex(OSError, "No working microphone"):
+            self.inputs.recover(self.r)
+        self.assertEqual(self.audio.attempts, ["Headset"])
+        np.testing.assert_array_equal(self.r.take(True), np.full(RATE, .1, np.float32))
+        self.assertEqual(len(self.r.take(True)), 0)
+
+    def test_failed_default_tries_next_real_input(self):
+        self.inputs.close(self.r)
+        self.inputs.log = lambda _: None
+        self.audio.devices = ["Built in", "Stereo Mix", "Other"]
+        self.audio.fail.add("Built in")
+        self.inputs.open(self.r, "Headset", refresh=True)
+        self.assertEqual(self.r.name, "Other")
+        self.assertEqual(self.audio.attempts, ["Headset", "Built in", "Other"])
+        self.assertTrue(self.audio.streams[1].closed)
+
+    def test_refresh_leaves_live_recording_open(self):
+        from boltype.recorder import Recorder
+        other = self.inputs.open(Recorder(lambda _: None), refresh=True)
+        self.assertFalse(self.r.stream.closed)
+        self.assertEqual(self.audio.refreshes, 0)
+        self.inputs.close(other)
+
+    def test_meeting_keeps_sound_before_and_after_switch(self):
+        import time
+        from boltype.meeting import Meeting, Track
+        from boltype.recorder import Recorder
+
+        m = Meeting.__new__(Meeting)
+        m.recorder, m.mic, m.closed = self.r, Track(), False
+        m.began, m.reopened = time.time() - 7, 0
+        m.changed = lambda: None
+        m.close_mic = self.inputs.close
+        m.microphone = lambda failed: self.inputs.open(Recorder(lambda _: None), failed=failed, refresh=True)
+        self.r.stream.feed(.1)
+        self.r.stream.fail()
+        self.audio.devices = ["Built in", "Stereo Mix"]
+        m._listen()
+        self.assertEqual(m.recorder.name, "Built in")
+        m.recorder.stream.feed(.2)
+        m._listen()
+        sound = np.concatenate(m.mic.parts)
+        np.testing.assert_array_equal(sound[sound != 0], np.repeat(np.array([.1, .2], np.float32), 800))
+        self.assertGreater(len(sound), 1600)  # preserve the gap in meeting timestamps
+
+    def test_no_input_left_still_types_captured_speech(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        try:
+            from boltype import app
+        except ModuleNotFoundError as e:
+            self.skipTest(f"Missing {e.name}")
+
+        self.r.stream.feed(.1, RATE)
+        self.r.stream.fail()
+        self.audio.devices = []
+        state = dict(recorder=self.r, cancelled=False, mode="en", language=None, texts=[], edit=None)
+        settings = dict(app.DEFAULTS, grammar=False, screen_names=False, code=False, learn=False)
+        c = SimpleNamespace(session=state, phase="recording", inputs=self.inputs, mic_ready=Mock(),
+                            inputs_changed=Mock(), keys=Mock(typed_since=True), finished=Mock(),
+                            finish=Mock(), store=Mock(data=settings), last_window=None,
+                            style=Mock(return_value=("other", "")))
+        c.engine = Mock(editor=None)
+        c.engine.transcribe.return_value = ("Words so far.", "en")
+        c._piece = lambda *args: app.Controller._piece(c, *args)
+        with (
+            patch.object(app, "log"),
+            patch.object(app.win, "target", return_value=(1, "app", None)),
+            patch.object(app.win, "type_text", return_value=True) as typed,
+        ):
+            app.Controller._recover_mic(c, state)
+            c.mic_ready.emit.assert_called_once_with(state, "No working microphone")
+            app.Controller._mic_ready(c, state, "No working microphone")
+            c.finish.assert_called_once_with()
+            app.Controller._last(c, state, self.r.take(True))
+            typed.assert_called_once_with("Words so far.", "app")
+            c.finished.emit.assert_called_once_with(None, "Words so far.", "")
+
+
 class Keys(unittest.TestCase):
     def test_hold(self):
         m = KeyMachine()
@@ -265,7 +459,7 @@ class Keys(unittest.TestCase):
             lock = __import__("threading").Lock(); parts = []; heard = time.time() + 99
             def stop(self): pass
         s = {"mode": "auto", "leave_out": [], "corrections": [], "dictionary": [], "roman": False, "summary_language": "English", "notes_kind": "meeting"}; r = R(); r.parts = [np.random.default_rng(1).normal(0, .1, 16000 * 14).astype(np.float32)]
-        m = M.Meeting(tempfile.mkdtemp(), E(), s, lambda: r, False, lambda: False, lambda: None); m.stop(m.began + 12); m.thread.join(10)
+        m = M.Meeting(tempfile.mkdtemp(), E(), s, lambda: r, False, lambda: False, lambda: None, R.stop); m.stop(m.began + 12); m.thread.join(10)
         self.assertEqual((m.state, m.problem, m.data["seconds"]), ("done", "", 12)); self.assertAlmostEqual(sum(q[0] for q in E.asked), 12, delta=.2); self.assertTrue(all(l["at"] < 12 for l in m.data["lines"]))
         self.assertEqual(E.asked[-1][1], "mr" if E.asked[-1][0] < 3 else None)
     def test_talk_after_a_call(self):
@@ -301,7 +495,7 @@ class Keys(unittest.TestCase):
             def silent(self, x): return False
             def turns(self, x): return []
             def transcribe(self, x, mode, language=None): time.sleep(.3); m.reopened = 0; return "word", "en"
-        m = M.Meeting.__new__(M.Meeting); m.__init__(tempfile.mkdtemp(), E(), {"mode": "auto", "leave_out": [], "corrections": [], "dictionary": [], "roman": False, "summary_language": "English", "notes_kind": "meeting"}, R, False, lambda: False, lambda: None)
+        m = M.Meeting.__new__(M.Meeting); m.__init__(tempfile.mkdtemp(), E(), {"mode": "auto", "leave_out": [], "corrections": [], "dictionary": [], "roman": False, "summary_language": "English", "notes_kind": "meeting"}, R, False, lambda: False, lambda: None, R.stop)
         m.stop(m.began + 25); m.thread.join(15); self.assertEqual((m.state, m.problem, len(opened)), ("done", "", 1)); self.assertFalse(opened[0].on); self.assertTrue(m.data["lines"])
     def test_my_voice(self):
         import tempfile
@@ -391,6 +585,90 @@ class Text(unittest.TestCase):
         self.assertEqual(folders([a, b, c]), ["College", "work"])
         self.assertEqual(search([a, b, c], "friday"), [a, c]); self.assertEqual(search([a, b, c], "FRIDAY exam"), [a]); self.assertEqual(search([a, b, c], "बजेट"), [b])
         self.assertEqual(search([a, b, c], "", "work"), [b]); self.assertEqual(search([a, b, c]), [a, b, c])
+
+    def test_ask_all_meetings(self):
+        from boltype import meeting as M
+        from unittest.mock import Mock
+        def saved(i, title, notes="", lines=(), folder="Work"):
+            return {"id": str(i), "started": f"2025-01-{i:02d} 12:00", "title": title,
+                    "notes": notes, "summary": "", "lines": [{"who": "You", "text": line} for line in lines], "folder": folder}
+        common = [saved(i, "Review", lines=["budget " + "draft " * 100] * 4) for i in range(1, 8)]
+        match = saved(8, "Review", notes="पुणे budget approved")
+        other = saved(9, "Pune", notes="Pune budget rejected", folder="Other")
+        editor = Mock()
+        editor.write.return_value = "Approved in Review (2025-01-08)."
+        reply, passages, sources = M.ask_all([*common, match, other], "What about the Pune budget?", editor, "Work")
+        self.assertEqual((reply, passages), (editor.write.return_value, ""))
+        self.assertEqual([source[0] for source in sources], ["8", "7", "6", "5", "4"])
+        prompt, evidence, _ = editor.write.call_args.args
+        self.assertIn("only from the supplied passages", prompt)
+        self.assertIn("पुणे budget approved", evidence)
+        self.assertNotIn("rejected", evidence)
+        self.assertLessEqual(len(evidence.split("\n\nQUESTION:", 1)[0].split()) - 1, 1100)
+        editor.reset_mock()
+        self.assertEqual(M.ask_all(common, "What did they say?", editor), (M.NOT_FOUND, "", []))
+        editor.write.assert_not_called()
+        for unavailable in (None, Mock(**{"write.return_value": None})):
+            reply, passages, sources = M.ask_all([match], "पुणे बद्दल काय?", unavailable)
+            self.assertEqual(reply, M.NEEDS_SERVER)
+            self.assertIn("2025-01-08", passages)
+            self.assertEqual(len(sources), 1)
+
+    def test_meeting_catch_up(self):
+        from boltype import meeting as M
+        from unittest.mock import Mock
+        editor = Mock(**{"write.return_value": "- A\n- B\n- C"})
+        lines = [{"at": at, "who": "Speaker 1", "text": f"{word} " + "test " * 12}
+                 for at, word in ((100, "old"), (500, "middle"), (800, "recent"), (901, "future"))]
+        for minutes, expected in ((5, ("recent",)), (15, ("old", "middle", "recent")), (0, ("old", "middle", "recent"))):
+            self.assertEqual(M.catch_up(lines, 900, minutes, editor, "Hindi"), editor.write.return_value)
+            prompt, evidence, _ = editor.write.call_args.args
+            self.assertIn("3 to 5 short bullet points in Hindi", prompt)
+            self.assertEqual(tuple(w for w in ("old", "middle", "recent", "future") if w in evidence), expected)
+        editor.reset_mock()
+        self.assertIn("isn't enough text", M.catch_up(lines[:1], 900, 5, editor, "Hindi"))
+        editor.write.assert_not_called()
+
+    def test_meeting_editor_waits_for_dictation(self):
+        from boltype.remote import Editor
+        from unittest.mock import Mock, patch
+        editor = Editor("fake", "fake")
+        editor.process = Mock()
+        editor.process.poll.return_value = None
+        editor._answer = Mock(side_effect=[{"text": "dictation"}, {"text": "meeting"}])
+        dictating = True
+
+        def finish_dictation(_):
+            nonlocal dictating
+            self.assertTrue(dictating)
+            self.assertEqual(editor.ask({"dictation": True}, wait=0), "dictation")
+            dictating = False
+
+        with patch("boltype.remote.time.sleep", finish_dictation):
+            self.assertEqual(editor.write("Task", "Passages", 10, busy=lambda: dictating), "meeting")
+        calls = editor.process.stdin.write.call_args_list
+        self.assertIn(b"dictation", calls[0].args[0])
+        self.assertIn(b"Passages", calls[1].args[0])
+
+    def test_rewrite_meeting_keeps_completed_items(self):
+        from boltype import meeting as M
+        from unittest.mock import Mock
+        data = {"title": "Old", "summary": "SUMMARY\nOld notes\n\nTO DO\n- [x] Review the draft", "notes": "Own notes",
+                "lines": [{"who": "Speaker 3", "at": 10, "text": "test " * 15}]}
+        before = data.copy()
+        valid = "TITLE: बैठक\n\nSUMMARY\nमसुदा तयार आहे.\n\nTO DO\n- [x:1] मसुदा तपासा\nEND OF SUMMARY"
+        for broken in (None, valid.split("\nEND")[0], valid.replace("[x:1]", "[x:2]"), valid.replace("मसुदा तयार आहे.", "The draft is ready.")):
+            self.assertIsNone(M.rewrite(data, Mock(**{"write.return_value": broken}), "Marathi"))
+        editor = Mock(**{"write.return_value": valid})
+        updated = M.rewrite(data, editor, "Marathi")
+        self.assertEqual(updated["title"], "बैठक")
+        self.assertIn("- [x] मसुदा तपासा", updated["summary"])
+        prompt, evidence, _ = editor.write.call_args.args
+        self.assertIn("Marathi", prompt)
+        self.assertIn("Speaker 3", evidence)
+        self.assertIn("1. Review the draft", evidence)
+        self.assertNotIn(data["notes"], evidence)
+        self.assertEqual(data, before)
     def test_words(self):
         import time
         self.assertEqual(apply_corrections([("git hub", "GitHub")], "open Git Hub now"), "open GitHub now")
@@ -596,12 +874,14 @@ class Text(unittest.TestCase):
         from unittest.mock import Mock, patch
         from boltype import app
         error = RuntimeError("transcription failed")
-        s = {"recorder": Mock()}
-        c = SimpleNamespace(session=s, quiet=Mock(), ticker=Mock(), opener=Mock(), _open_ahead=Mock(),
-                            _piece=Mock(side_effect=error), _change=Mock(side_effect=error), finished=Mock())
+        s = {"recorder": Mock(), "cancelled": False}
+        c = SimpleNamespace(session=s, quiet=Mock(), ticker=Mock(), _open_ahead=Mock(), inputs=Mock(),
+                            inputs_changed=Mock(), _piece=Mock(side_effect=error), _change=Mock(side_effect=error), finished=Mock())
         c._end = lambda: app.Controller._end(c)
+        c._close_dictation = lambda state: app.Controller._close_dictation(c, state)
         c._last = lambda *args: app.Controller._last(c, *args)
-        c.worker = SimpleNamespace(submit=lambda fn, *args: fn(*args))
+        c.mic_closed = SimpleNamespace(emit=lambda *args: app.Controller._mic_closed(c, *args))
+        c.opener = c.worker = SimpleNamespace(submit=lambda fn, *args: fn(*args))
         with patch.object(app, "log"):
             app.Controller._finish(c, s)
             c.quiet.back.assert_called_once_with()

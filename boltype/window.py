@@ -460,7 +460,7 @@ class Meetings(Page):
         self.no_voice = button("Delete my voice", self.forget_voice, "small", "Deletes what was learned and switches this off")
         extra.insert(0, row(self.knows, self.no_voice, None))
         extra.insert(0, row(label("When a call starts (Google Meet, Zoom, Teams and others):"), self.combo({"start": "Take notes by itself", "ask": "Remind me", "off": "Do nothing"}, "auto_meeting"), None))
-        extra.append(row(label("Write summaries in"), self.combo(meeting.LANGUAGES, "summary_language"), label("\"Summarise again\" uses it for older meetings too.", "hint"), None))
+        extra.append(row(label("Write summaries in"), self.combo(meeting.LANGUAGES, "summary_language"), None))
         extra.append(row(label("Write notes as"), self.combo({"meeting": "Meeting: decisions and to-do list", "lecture": "Lecture: key points, terms and questions"}, "notes_kind"), None))
         self.more = button("Options  \ue70d", self.options); self.more.setFont(QFont(["Segoe UI", "Segoe MDL2 Assets"], 10))
         self.box.addWidget(card(row(self.go, self.setup, None, self.more), self.status, name="hero"))
@@ -472,13 +472,26 @@ class Meetings(Page):
         self.find = QLineEdit(placeholderText="Search in all meetings", clearButtonEnabled=True); self.find.textChanged.connect(lambda _: self.fill())
         self.inside = QComboBox(); self.inside.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); self.inside.setMinimumContentsLength(10); self.inside.currentIndexChanged.connect(lambda _: self.fill())
         self.top = QWidget(); line = row(self.inside, self.find); line.setContentsMargins(0, 0, 0, 0); line.setStretch(1, 1); self.top.setLayout(line); self.box.addWidget(self.top)
+        self.all_question = QLineEdit(placeholderText="Ask all your meetings"); self.all_question.returnPressed.connect(self.ask_all)
+        self.all_ask = button("Ask", self.ask_all)
+        self.all_reply = label("", select=True); self.all_reply.hide()
+        self.passages = QPlainTextEdit(readOnly=True); self.passages.setMaximumHeight(120); self.passages.hide()
+        self.sources = flow()
+        ask_row = row(self.all_question, self.all_ask); ask_row.setStretch(0, 1)
+        self.box.addWidget(card(ask_row, self.all_reply, self.passages, self.sources))
         self.name = QLineEdit(placeholderText="Title")
         self.summary, self.notes, self.text = QPlainTextEdit(), QPlainTextEdit(placeholderText="Type your own notes here, also during the meeting. The summary uses them."), QPlainTextEdit(readOnly=True)
         self.tabs = QTabWidget()
         for page, name in ((self.summary, "Summary"), (self.notes, "My notes"), (self.text, "Transcript")):
             page.setMinimumHeight(190); self.tabs.addTab(page, name)
         self.copy = QPushButton("Copy all", objectName="small"); self.copy.clicked.connect(lambda: self.shown and copy(meeting.markdown(self.shown), self.copy))
-        self.again = button("Summarise again", self.redo, "small")
+        self.again = QPushButton("Write the summary again in…", objectName="small")
+        self.again.setCursor(Qt.PointingHandCursor)
+        choices = QMenu(self.again)
+        for language in meeting.LANGUAGES:
+            choices.addAction(language, lambda language=language: self.redo(language))
+        choices.addAction("Use summary settings", lambda: self.redo())
+        self.again.setMenu(choices)
         self.tools = [self.copy, button("Save as file", self.export, "small"), self.again, button("Delete", self.delete, "small")]
         if w.c.engine.telegram:
             self.tools.append(button("Send to Telegram", lambda: self.shown and self.c.telegram(self.shown), "small", "To your own chat with your bot"))
@@ -486,8 +499,15 @@ class Meetings(Page):
         self.people = FlowLayout(spacing=6); self.known = None
         self.question = QLineEdit(placeholderText="Ask about this meeting, for example: what do I have to do?"); self.question.returnPressed.connect(self.ask)
         self.askb = button("Ask", self.ask); self.reply = label("", select=True); self.reply.hide()
+        self.minutes = QComboBox()
+        for name, minutes in (("Last 5 minutes", 5), ("Last 15 minutes", 15), ("Everything", 0)):
+            self.minutes.addItem(name, minutes)
+        self.catch = button("What did I miss?", self.missed, "small")
+        self.catch_row = QWidget(); self.catch_row.setLayout(row(self.minutes, self.catch, None))
+        self.catch_row.layout().setContentsMargins(0, 0, 0, 0); self.catch_row.hide()
         right = QVBoxLayout(); right.setSpacing(8)
         right.addLayout(row(self.name, button("Folder", self.file, "", "Put this meeting into a folder"))); right.addLayout(self.people); right.addWidget(self.tabs, 1); right.addLayout(flow(*self.tools)); right.addLayout(row(self.question, self.askb)); right.addWidget(self.reply)
+        right.insertWidget(right.count() - 1, self.catch_row)
         self.right = QWidget(); self.right.setLayout(right); right.setContentsMargins(0, 0, 0, 0)
         self.none = label("Your meetings appear here.", "hint")
         r = row(self.list, self.right, self.none); self.box.addLayout(r, 1)
@@ -496,6 +516,7 @@ class Meetings(Page):
             x.textChanged.connect(lambda *_: None if self.filling else self.edited())
         w.c.meeting_changed.connect(lambda: self.fill() if self.isVisible() else None)
         w.c.answered.connect(self.answered)
+        w.c.meetings_answered.connect(self.all_answered)
         self.clock = QTimer(self, interval=1000, timeout=self.state); self.clock.start()
 
     def options(self):
@@ -545,9 +566,12 @@ class Meetings(Page):
         if self.c.meeting and self.c.meeting.state == "listening":
             self.c.stop_meeting()
         else:
-            if self.c.start_meeting():
-                self.find.clear(); self.inside.setCurrentIndex(0)
-                self.shown = self.c.meeting.data; self.tabs.setCurrentIndex(2)
+            self.c.start_meeting(self.started)
+        self.fill()
+
+    def started(self, m):
+        self.find.clear(); self.inside.setCurrentIndex(0)
+        self.shown = m.data; self.tabs.setCurrentIndex(2)
         self.fill()
 
     def state(self):
@@ -597,12 +621,14 @@ class Meetings(Page):
         if not any(d is self.shown for d in all_):
             self.save_now()
             self.shown = all_[0] if all_ else None
+            self.reply.hide()
         rows = [f"{d['title']}\n{nice_day(d['started'][:10])}, {d['started'][11:]} · {max(1, d['seconds'] // 60)} min" + (f"\n{d['folder']}" if d.get("folder") and not self.inside.currentData() else "") for d in all_]
         if rows != [self.list.item(i).text() for i in range(self.list.count())]:
             self.list.blockSignals(True); self.list.clear(); self.list.addItems(rows); self.list.blockSignals(False)
         self.list.blockSignals(True); self.list.setCurrentRow(all_.index(self.shown) if self.shown else -1); self.list.blockSignals(False)
         self.list.setVisible(bool(all_)); self.right.setVisible(bool(all_)); self.none.setVisible(not all_); self.none.setText("Nothing found." if every else "Your meetings appear here.")
         d = self.shown
+        self.all_ask.setEnabled(not self.c.thinking)
         if not d:
             return
         self.filling = True
@@ -615,9 +641,13 @@ class Meetings(Page):
         self.filling = False
         self.who()
         running = bool(m and m.data is d and m.state != "done")
-        self.summary.setPlaceholderText("The summary appears here after the meeting." if running else "No summary: too little was said, or your server wasn't reachable. Try \"Summarise again\".")
-        for b in (self.again, self.tools[3], self.askb):
+        self.catch_row.setVisible(running and m.state == "listening")
+        self.catch.setEnabled(not self.c.thinking)
+        self.summary.setPlaceholderText("The summary appears here after the meeting." if running else "No summary yet. Try writing it again.")
+        self.again.setVisible(not running)
+        for b in (self.again, self.askb):
             b.setEnabled(not running and not self.c.thinking)
+        self.tools[3].setEnabled(not running and not self.c.thinking)
         self.again.setEnabled(self.again.isEnabled() and bool(self.c.engine.editor)); self.askb.setEnabled(self.askb.isEnabled() and bool(self.c.engine.editor))
 
     def listed(self):
@@ -655,17 +685,52 @@ class Meetings(Page):
         if self.shown in self.c.meetings():
             self.c.save_meeting(self.shown)
 
-    def redo(self):
-        self.shown["kind"] = self.store["notes_kind"]
-        self.reply.setText("Writing the summary…"); self.reply.show(); self.c.think(self.shown); self.fill()
+    def redo(self, language=None):
+        if self.shown and self.again.isEnabled():
+            self.save_now()
+            kind = "meeting" if language else self.store["notes_kind"]
+            self.reply.setText("Writing the summary…"); self.reply.show()
+            self.c.rewrite_meeting(self.shown, language or self.store["summary_language"], kind); self.fill()
 
     def ask(self):
         q = self.question.text().strip()
         if q and self.shown and self.askb.isEnabled():
             self.reply.setText("Reading the meeting…"); self.reply.show(); self.c.think(self.shown, q); self.fill()
 
+    def ask_all(self):
+        question = self.all_question.text().strip()
+        if question and self.all_ask.isEnabled():
+            self.all_answered("Looking through your meetings…", "", [])
+            self.c.ask_all_meetings(question, self.inside.currentData() or "")
+            self.all_ask.setEnabled(False)
+
+    def all_answered(self, text, passages, sources):
+        self.all_reply.setText(text); self.all_reply.show()
+        self.passages.setPlainText(passages); self.passages.setVisible(bool(passages))
+        empty(self.sources)
+        for key, title, date in sources:
+            self.sources.addWidget(button(f"{title} ({date})", lambda key=key: self.open_meeting(key), "small"))
+        self.all_ask.setEnabled(not self.c.thinking)
+
+    def open_meeting(self, key):
+        d = next((d for d in self.c.meetings() if d["id"] == key), None)
+        if d is not None:
+            self.save_now()
+            self.find.clear()
+            if self.inside.currentData() and self.inside.currentData() != d.get("folder", ""):
+                self.inside.setCurrentIndex(0)
+            self.pick(self.listed().index(d))
+
+    def missed(self):
+        m = self.c.meeting
+        if m and m.data is self.shown and m.state == "listening" and self.catch.isEnabled():
+            self.reply.setText("Reading what was said…"); self.reply.show()
+            self.c.missed(self.minutes.currentData()); self.fill()
+
     def answered(self, d, text):
         if d is self.shown:
+            if not text:
+                self.save_now()
             self.reply.setText(text); self.reply.setVisible(bool(text))
         self.fill()
 
@@ -972,17 +1037,24 @@ class Insights(Page):
 
 
 class Settings(Page):
-    def __init__(self, w, modes, microphones):
+    def __init__(self, w, modes):
         super().__init__(w, "Settings", "Changes work at once.")
         c = w.c
         form = QFormLayout(); form.setVerticalSpacing(10); form.setHorizontalSpacing(18)
         self.mode = self.combo(modes, "mode"); form.addRow("I speak", self.mode)
         self.key = self.combo({k: k for k in win.KEYS}, "key"); self.key.currentIndexChanged.connect(lambda _: self.fill()); form.addRow("Dictation key", self.key)
-        self.mic = self.combo({"": "Windows default", **{n: n for n in microphones}}, "mic")
+        self.mic = self.combo({"": "Windows default"}, "mic")
+        self.mic_list = None
         self.testb = button("Test", self.test); r = row(self.mic, self.testb); r.setStretch(0, 1); form.addRow("Microphone", r)
         self.meter = QProgressBar(textVisible=False, maximum=100); self.heard = label("", "hint"); self.meter.hide(); self.heard.hide()
         self.loud.connect(self.louder, Qt.QueuedConnection)  # comes from the microphone's thread
         self.trying, self.end = None, QTimer(self, singleShot=True, interval=5000, timeout=self.tested)
+        self.test_started.connect(self.testing)
+        self.test_stopped.connect(self.test_result)
+        c.inputs_changed.connect(self.microphones)
+        c.meeting_changed.connect(self.microphones)
+        c.changed.connect(self.microphones)
+        self.microphones()
         self.box.addWidget(card(label("Speaking", "head"), label("Pick your language instead of Auto for faster results and fewer mix-ups between Hindi and Marathi.", "hint"), form, self.meter, self.heard,
                                 self.check("say_enter", "Say \"press enter\" at the end to press Enter (sends chat messages)"),
                                 self.check("quiet", "Mute other sound while I dictate")))
@@ -1020,7 +1092,26 @@ class Settings(Page):
         on = not self.extra.isVisible()
         self.extra.setVisible(on); self.more.setText("More settings  " + ("\ue70e" if on else "\ue70d"))
 
-    loud = Signal(float)
+    loud, test_started, test_stopped = Signal(float), Signal(object), Signal(float)
+
+    def microphones(self):
+        if self.trying and not self.trying.stream:
+            self.tested()
+        selected = self.store["mic"]
+        meeting = self.c.meeting
+        recorders = (self.c.session and self.c.session["recorder"], self.trying,
+                     meeting.recorder if meeting and meeting.state == "listening" else None)
+        active = tuple(dict.fromkeys(r.name for r in recorders if r and r.stream))
+        names = tuple(dict.fromkeys(n for n in (*self.c.inputs.names, selected, *active) if n))
+        state = names, active, selected
+        if state != self.mic_list:
+            self.mic_list = state
+            with QSignalBlocker(self.mic):
+                self.mic.clear()
+                self.mic.addItem("Windows default", "")
+                for name in names:
+                    self.mic.addItem(name + (" (in use)" if name in active else ""), name)
+                self.mic.setCurrentIndex(self.mic.findData(selected))
 
     def louder(self, v):
         if self.trying:
@@ -1097,28 +1188,39 @@ class Settings(Page):
         """Listens for five seconds and shows how loud it is. The sound is dropped."""
         if self.trying:
             return self.tested()
-        self.meter.show(); self.heard.show()
+        self.heard.show()
         if self.c.session:
             return self.heard.setText("Finish your dictation first.")
-        try:
-            self.trying = self.c.new_microphone(self.loud.emit)
-        except Exception:
-            self.meter.hide(); return self.heard.setText("This microphone didn't start. Choose another one, or check Windows Settings > Privacy > Microphone.")
+        self.testb.setEnabled(False)
+        self.heard.setText("Starting the microphone\u2026")
+        self.c.opener.submit(self.c.test_microphone, self.loud.emit, self.test_started.emit)
+
+    def testing(self, r):
+        self.testb.setEnabled(True)
+        if r is None:
+            return self.heard.setText("The microphone didn't start. Check Windows Settings > Privacy > Microphone.")
+        self.trying = r
+        if not r.stream:
+            return self.tested()
+        self.meter.show()
         self.heard.setText("Say something now, as loud as you normally speak\u2026"); self.testb.setText("Stop"); self.end.start()
+        self.microphones()
 
     def tested(self):
         r, self.trying = self.trying, None
-        self.end.stop(); self.testb.setText("Test"); self.meter.setValue(0); self.meter.hide()
-        try:
-            db = levels(r.peek())
-        except Exception:  # unplugged meanwhile
-            db = []
-        try:
-            r.stop()
-        except Exception:
-            pass
-        top = float(max(db)) if len(db) else -120.0
+        self.end.stop(); self.testb.setText("Test"); self.testb.setEnabled(False); self.meter.setValue(0); self.meter.hide()
+        self.c.opener.submit(self._stop_test, r)
+
+    def _stop_test(self, r):
+        self.c.inputs.close(r)
+        if self.c.test_mic is r:
+            self.c.test_mic = None
+        self.test_stopped.emit(float(max(levels(r.take(True)))))
+
+    def test_result(self, top):
+        self.testb.setEnabled(True)
         self.heard.setText("Good. I hear you well." if top > -42 else "I hear you, but quietly. Speak closer to the microphone, or raise its volume in Windows." if top > -60 else "I hear almost nothing. Choose another microphone, or check that it isn't muted.")
+        self.microphones()
 
     def keeping(self, on):
         if not on and self.store.history and QMessageBox.question(self, "Stop keeping dictations?", "This also deletes all dictations saved on this PC, for good.") != QMessageBox.Yes:
@@ -1251,7 +1353,7 @@ class Guide(QDialog):
 class Window(QWidget):
     PAGES = (("Home", "\ue80f"), ("Meetings", "\ue716"), ("Notes", "\ue70b"), ("Dictionary", "\ue82d"), ("Snippets", "\ue77f"), ("Style", "\ue790"), ("AI writing", "\ue945"), ("Insights", "\ue9d9"), ("Settings", "\ue713"))
 
-    def __init__(self, c, modes, microphones):
+    def __init__(self, c, modes):
         super().__init__(objectName="window")
         self.c, self.guide, self._guide_shown = c, None, False
         self.setWindowTitle("BolType")
@@ -1267,7 +1369,7 @@ class Window(QWidget):
                 nav.addStretch()
             b = QPushButton(name, objectName="nav", checkable=True); b.setCursor(Qt.PointingHandCursor); b.setIcon(glyph_icon(glyph)); b.clicked.connect(lambda _=False, n=name: self.go(n))
             self.group.addButton(b); nav.addWidget(b); self.buttons[name] = b
-            self.pages[name] = page = Settings(self, modes, microphones) if name == "Settings" else made[name](self)
+            self.pages[name] = page = Settings(self, modes) if name == "Settings" else made[name](self)
             self.stack.addWidget(page)
         self.update_ = button("Update ready.\nPress to restart", c.update_now, "main"); self.update_.hide(); nav.insertWidget(nav.count() - 1, self.update_)
         c.newer.connect(self.update_.show)
@@ -1319,6 +1421,8 @@ class Window(QWidget):
         self.c.store[name] = value
         if name == "only_here":
             self.c.only_here(value); self.pages["Settings"].fill()
+        if name == "mic":
+            self.c.opener.submit(self.c._open_ahead)
         if name == "theme":
             self.scheme()
         if name == "key":

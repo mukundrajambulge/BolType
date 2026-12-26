@@ -23,12 +23,18 @@ Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed
 - **Learns from you:** fix a wrong word in the text after dictating (or press Correct on Home) and it is written right from then on. Real words such as "cloud" are only suggested, under Dictionary. It reads the text box it typed into for up to 90 seconds, on this PC only, never password boxes.
 - **Say "press enter"** at the end and BolType presses Enter after typing (off until you switch it on in Settings; never in a terminal).
 - **Meetings** can go into folders and be searched, and summaries can be written in English, Marathi or Hindi (Meetings page > Options).
+- **Ask all your meetings:** searches saved meetings or the selected folder, answers with meeting links, and shows the passages if your server is unavailable.
+- **What did I miss?:** catch up on the last 5 minutes, 15 minutes, or the whole meeting while notes are still being taken.
+- **Write the summary again in…:** rewrite a finished meeting in English, Marathi or Hindi and keep your notes, speaker names and completed to-dos.
 - **Only this laptop:** Settings > Where speech becomes text. Nothing goes to the server then; AI writing, grammar and summaries are off.
 - **Your own shortcuts:** Settings > Shortcuts. Click a box and press the new keys; empty means off.
 - **Lecture notes:** Meetings > Options > Write notes as. Key points, terms, homework and exams, and questions to revise instead of decisions and to-dos.
 - **Backup:** Settings > Backup saves your dictionary, corrections, snippets and settings in a file for another laptop, without dictations, notes or server data.
 - **Dictionary:** also matches names heard split, joined or in the other script (for example "git hub" or "गिट हब" → "GitHub").
 - **Paragraphs & spoken lists:** long dictations split into paragraphs outside chats (Style > Clean-up), and "first ... second ... third ..." (also Marathi/Hindi) becomes a numbered list.
+- The pill warns during dictation when the microphone sends no sound or is very quiet.
+- If a microphone drops out, BolType switches to another input and keeps the sound already recorded for your dictation or meeting.
+- Settings > Speaking marks the microphone in use.
 - **Quiet while dictating:** mutes other apps while you dictate (Settings > Speaking); stays off during calls and meetings.
 - **Names from the screen:** spells names the way they appear in the box you write in, read on this PC only and never saved (Dictionary).
 - **Code words:** in code editors, spoken styles ("camel case user name"), file names ("main dot py") and matching identifiers are formatted automatically (Style > Clean-up).

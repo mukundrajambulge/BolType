@@ -73,33 +73,54 @@ class Link:
             raise OSError("the connection ended")
         return json.loads(line)
 
-    def ask(self, question, data=b"", seconds=8, wait=-1):
+    def ask(self, question, data=b"", seconds=8, wait=-1, busy=None):
         """The text, or None if the server can't be reached; then it isn't tried again for 30 seconds.
-        wait: how long to queue while it answers something else."""
-        if not self.lock.acquire(timeout=wait):
-            return None
-        try:
-            if time.time() - self.failed < 30:
-                return None
-            for attempt in (1, 2):  # a connection that slept or changed Wi-Fi is dead: once more with a new one
-                fresh = not (self.process and self.process.poll() is None)
-                try:
-                    self._connect()
-                    self.process.stdin.write(json.dumps(question).encode() + b"\n" + data)
-                    self.process.stdin.flush()
-                    got = self._answer(seconds)
-                    self.failed = 0.0
-                    if "error" in got:
-                        return None  # it works, but not for this question
-                    return got["text"]
-                except (OSError, ValueError, KeyError):
-                    self._close()
-                    if fresh:
+        wait: how long to queue while it answers something else.
+        busy: for meeting requests, whether a dictation needs the connection first.
+        A meeting request can wait up to two minutes for its turn."""
+        attempts, deadline = 2, None
+        while True:
+            if busy is None:
+                if not self.lock.acquire(timeout=wait):
+                    return None
+            else:
+                while True:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        return None
+                    if not busy() and self.lock.acquire(blocking=False):
                         break
-            self.failed = time.time()
-            return None
-        finally:
-            self.lock.release()
+                    if deadline is None:
+                        deadline = time.monotonic() + 120
+                    time.sleep(0.05)
+            try:
+                if time.time() - self.failed < 30:
+                    return None
+                while attempts:
+                    if busy is not None and busy():
+                        break
+                    fresh = not (self.process and self.process.poll() is None)
+                    try:
+                        self._connect()
+                        if busy is not None and busy():
+                            break
+                        self.process.stdin.write(json.dumps(question).encode() + b"\n" + data)
+                        self.process.stdin.flush()
+                        got = self._answer(seconds)
+                        self.failed = 0.0
+                        if "error" in got:
+                            return None  # it works, but not for this question
+                        return got["text"]
+                    except (OSError, ValueError, KeyError):
+                        self._close()
+                        attempts = 0 if fresh else attempts - 1
+                else:
+                    self.failed = time.time()
+                    return None
+                # Dictation started before we could send. Release the lock and try again.
+                if deadline is None:
+                    deadline = time.monotonic() + 120
+            finally:
+                self.lock.release()
 
 
 class Remote(Link):
@@ -329,9 +350,10 @@ class Editor(Link):
                        seconds=20 + len(text) / 15)
         return re.sub(r"</?text>", "", got).strip() or None if got else None
 
-    def write(self, task, text, words):
+    def write(self, task, text, words, busy=None):
         """For meetings. -> the answer or None"""
-        got = self.ask({"messages": [{"role": "system", "content": task}, {"role": "user", "content": text}], "max": words * 2}, seconds=60 + len(text) / 20 + words / 3)
+        got = self.ask({"messages": [{"role": "system", "content": task}, {"role": "user", "content": text}], "max": words * 2},
+                       seconds=60 + len(text) / 20 + words / 3, busy=busy)
         return got.strip() if got else None
 
     def compose(self, order, name="", spoken="en", kind="other", style=""):

@@ -24,6 +24,7 @@ from .core import enter_said, RATE, apply_corrections, code_words, cut_point, em
 from .engine import Engine
 from .learn import Learner, fixes, judge
 from .remote import guess_names
+from .recorder import Microphones, NO_MIC, Recorder
 from .window import Home, Window
 
 FOLDER = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "BolType")
@@ -205,89 +206,13 @@ class Store:
         self._write("history.json", [])
 
 
-def default_microphone():
-    """Windows' own "whatever is the default now", which follows a headset that comes and goes; None: PortAudio's idea of it."""
-    for i, d in enumerate(sd.query_devices()):
-        if d["max_input_channels"] and "Sound Mapper" in d["name"]:
-            return i
-    return None
-
-
-def look_again():
-    """PortAudio lists the microphones only once. After a headset came or went the list is wrong, and opening one fails.
-    This ends every open recording; a meeting opens its microphone again by itself."""
-    sd._terminate()
-    sd._initialize()
-
-
-def why_no_microphone():
-    import winreg
-    path = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
-    for p in (path, path + r"\NonPackaged"):
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, p) as k:
-                if winreg.QueryValueEx(k, "Value")[0] == "Deny":
-                    return "Windows blocks the microphone. Allow it in Settings > Privacy > Microphone"
-        except OSError:
-            pass
-    if not microphones():
-        return "No microphone is connected"
-    return "The microphone didn't start. Try again in a few seconds"
-
-
-def microphones():
-    try:
-        api = sd.query_hostapis(sd.default.hostapi)
-        return {d["name"]: i for i, d in enumerate(sd.query_devices()) if d["max_input_channels"] and d["hostapi"] == sd.default.hostapi and i in api["devices"]}
-    except Exception as e:
-        log(e)
-        return {}
-
-
-class Recorder:
-    """The microphone as 16 kHz mono, in memory only. A chosen microphone that isn't plugged in is replaced by the default one.
-    Opening it takes 0.2 to 0.3 s, enough to lose the first word, so the next one is opened ahead; it hears nothing until start()."""
-
-    def __init__(self, on_level, mic=""):
-        self.parts, self.lock, self.on_level, self.noise, self.mic, self.opened = [], threading.Lock(), on_level, -50.0, mic, time.time()
-        self.heard = time.time()
-        self.stream = sd.InputStream(device=microphones().get(mic, default_microphone()) if mic else default_microphone(), samplerate=RATE, channels=1, dtype="float32", blocksize=800, latency="low", callback=self._block)
-
-    def start(self):
-        self.stream.start()
-
-    def _block(self, data, frames, when, status):
-        x = data[:, 0].copy()
-        self.heard = time.time()
-        with self.lock:
-            self.parts.append(x)
-        db = 20 * float(np.log10(max(np.sqrt(float((x * x).mean())), 1e-6)))
-        if db > -90:
-            self.noise = max(-75, min(-38, db if db < self.noise else self.noise + 0.05))
-            self.on_level(max(0.0, min(1.0, (db - self.noise - 6) / 24)))
-
-    def take(self, everything=False):
-        with self.lock:
-            x = np.concatenate(self.parts) if self.parts else np.zeros(0, np.float32)
-            n = len(x) if everything else cut_point(x)
-            if n is None:
-                return None
-            self.parts = [x[n:]]
-            return x[:n]
-
-    def peek(self):
-        with self.lock:
-            return np.concatenate(self.parts)
-
-    def stop(self):
-        self.stream.stop()
-        self.stream.close()
-
-
 class Controller(QObject):
     action, level, changed, finished, reopen = Signal(str), Signal(float), Signal(), Signal(object, str, str), Signal()
+    mic_ready, mic_closed, inputs_changed = Signal(object, str), Signal(object, object), Signal()
+    meeting_started = Signal(object, object)
     copied = Signal(object)  # the window the text was copied from, or None
     meeting_changed, answered = Signal(), Signal(object, str)
+    meetings_answered, meeting_rewritten = Signal(str, str, list), Signal(object, object, object)
     fixed, lesson, said, drive_changed = Signal(str, str, bool), Signal(), Signal(str), Signal(str)
     sent, called, signed_in, newer = Signal(str, str), Signal(str), Signal(), Signal()
     retried, name_undone = Signal(str, str, str), Signal(list)
@@ -303,12 +228,14 @@ class Controller(QObject):
         self.recent, self.finished_meeting = [], None
         self.drive, self.saving, self.drive_next, self.drive_told = Drive(store.folder), threading.Lock(), 0.0, False
         self.raw, self.order, self.meeting, self.thinking, self._meetings = "", "", None, False, None
+        self.meeting_files = ThreadPoolExecutor(1, "meeting files")
         self.keys = win.KeyListener(win.KEYS[store["key"]], self.action.emit, store["shortcuts"])
         self.action.connect(self.handle)
         self.fixed.connect(self._fixed)
         self.name_undone.connect(self._name_undone)
         self.said.connect(lambda text: self.show(text, 6))
         self.meeting_changed.connect(self._meeting_done)
+        self.meeting_rewritten.connect(self._meeting_rewritten)
         self.sent.connect(self._sent)
         self.called.connect(self._called)
         self.signed_in.connect(self._signed_in)
@@ -322,7 +249,13 @@ class Controller(QObject):
         self.level.connect(self._level)
         self.copied.connect(self._edit)
         self.clipboard = self.editing = self.ahead = None
-        self.ahead_lock, self.opener = threading.Lock(), ThreadPoolExecutor(1, "microphone")
+        self.missing_mic = None
+        self.inputs, self.test_mic = Microphones(sd, log), None
+        self.opener = ThreadPoolExecutor(1, "microphone")
+        self.mic_ready.connect(self._mic_ready)
+        self.mic_closed.connect(self._mic_closed)
+        self.meeting_starting = False
+        self.meeting_started.connect(self._meeting_started)
         self.opener.submit(self._open_ahead)
         self.finished.connect(self._deliver)
         self.retried.connect(self._deliver_retry)
@@ -330,7 +263,7 @@ class Controller(QObject):
         self.language_note, self.recording = "", None
         self.language_timer = QTimer(self, singleShot=True, timeout=self._clear_language)
         self.recording_timer = QTimer(self, singleShot=True, timerType=Qt.PreciseTimer, timeout=self.clear_recording)
-        self.ticker = QTimer(self, interval=400, timeout=self._tick)
+        self.ticker = QTimer(self, interval=250, timerType=Qt.PreciseTimer, timeout=self._tick)
         self.idle = QTimer(self, interval=20000, timeout=self._idle)
         self.idle.start()
 
@@ -458,7 +391,7 @@ class Controller(QObject):
         if action == "begin":
             self.begin()
         elif action == "lock" and self.session:
-            self.set("free")
+            self.set("free", self.note)
         elif action in ("finish", "finish_short"):
             if action == "finish_short" and self.session:
                 self.session["short"] = True
@@ -482,14 +415,10 @@ class Controller(QObject):
         elif action == "shortcuts":
             self.changed.emit()
         elif action in ("cancel", "tap") and self.session:
-            self.session["cancelled"] = True
-            s = self._end()
+            self.session.update(cancelled=True, tap=action == "tap")
+            self._end()
             self.set("idle")
             if action == "tap":
-                try:
-                    self._keep_recording(s, s["recorder"].take(True), short=True)
-                except Exception as e:
-                    log(e)
                 self.show(empty_reason((), short=True), 5)
 
     def hot(self, action):
@@ -611,58 +540,92 @@ class Controller(QObject):
         self.keys.reset()
         self.keys.click()  # listens hands-free until the key is tapped
 
-    def _open_ahead(self):
-        """In the background. Renewed every minute, because the default microphone changes when a headset is plugged in."""
-        with self.ahead_lock:
-            old = self.ahead
-            if old and old.mic == self.store["mic"] and time.time() - old.opened < 60:
-                return
+    def _drop_ahead(self):
+        if self.ahead:
+            self.inputs.close(self.ahead[1])
             self.ahead = None
+
+    def _open_ahead(self):
+        """Run on the microphone worker. Refresh the list when renewing the warm stream."""
+        if self.session:
+            return
+        chosen = self.store["mic"]
+        if self.ahead and self.ahead[0] == chosen and self.ahead[1].stream and time.monotonic() - self.ahead[2] < 60:
+            return
+        self._drop_ahead()
+        try:
+            r = self.inputs.open(Recorder(self.level.emit), chosen, start=False, refresh=True)
+            self.ahead = (chosen, r, time.monotonic())
+        except Exception as e:
+            log(e)
+        self.inputs_changed.emit()
+
+    def _open_dictation(self, s, chosen):
+        if s["cancelled"]:
+            return
+        if self.test_mic:
+            self.inputs.close(self.test_mic)
+            self.test_mic = None
+        ready, self.ahead = self.ahead, None
+        r = ready[1] if ready else Recorder(self.level.emit)
+        started = False
+        try:
+            before = r.name
+            if ready and ready[0] == chosen and (not chosen or chosen == r.name):
+                try:
+                    started = self.inputs.start(r)
+                except Exception as e:
+                    log(e)
+            if not started:
+                self.inputs.close(r)
+                self.inputs.open(r, chosen, refresh=True)
+            s["recorder"] = r
+            expected = chosen or (before if ready and ready[0] == chosen else "")
+            changed = expected and expected != r.name
+            missing = (chosen, r.name) if chosen and changed else None
+            note = f"Microphone changed to {r.name}" if changed and (not missing or missing != self.missing_mic) else ""
+            self.missing_mic = missing
+        except Exception as e:
+            log(e)
+            note = s["mic_problem"] = NO_MIC
+        self.mic_ready.emit(s, note)
+
+    def _recover_mic(self, s):
+        if not s["cancelled"] and not s.get("ending"):
             try:
-                if old:
-                    old.stop()
-                self.ahead = Recorder(self.level.emit, self.store["mic"])
+                r = self.inputs.recover(s["recorder"])
+                if s.get("chosen_mic"):
+                    self.missing_mic = (s["chosen_mic"], r.name)
+                note = f"Microphone changed to {r.name}"
             except Exception as e:
                 log(e)
+                note = s["mic_problem"] = NO_MIC
+            self.mic_ready.emit(s, note)
 
-    def _microphone(self):
-        with self.ahead_lock:
-            ready, self.ahead = self.ahead, None
-        if ready and ready.mic == self.store["mic"]:
-            try:
-                ready.start()
-                return ready
-            except Exception as e:  # unplugged meanwhile, or the PC slept
-                log(e)
-        return self.new_microphone(self.level.emit)
-
-    def new_microphone(self, on_level):
-        """A started recorder. If it fails: once more with a fresh list of microphones, then with the default one, then with any."""
-        error = None
-        for attempt, mic in enumerate((self.store["mic"], self.store["mic"], "", *microphones())):
-            try:
-                if attempt == 1:
-                    look_again()
-                r = Recorder(on_level, mic)
-                r.start()
-                return r
-            except Exception as e:
-                error = error or e
-        raise error
+    def _mic_ready(self, s, note):
+        if self.session is not s:
+            return
+        s["recovering"] = False
+        self.inputs_changed.emit()
+        if note == NO_MIC:
+            s["mic_problem"] = note
+            self.keys.reset()
+            if s.get("ending"):
+                self.set("working", note)
+            else:
+                self.finish()
+        elif note and not s.get("ending"):
+            s["mic_notice"] = (note, time.monotonic() + 4)
+            self.set(self.phase, note)
 
     def begin(self):
         editing, self.editing = self.editing, None
         if self.session:
             return
-        try:
-            recorder = self._microphone()
-        except Exception as e:
-            log(e)
-            self.keys.reset()
-            self.show(why_no_microphone(), 6)
-            return
         self.levels = [0.0] * 14
-        self.session = {"recorder": recorder, "mode": self.store["mode"], "language": None, "texts": [], "chunks": [], "used_modes": [], "cancelled": False, "started": time.time(), "edit": editing}
+        s = self.session = {"recorder": None, "mode": self.store["mode"], "language": None, "texts": [], "chunks": [], "used_modes": [],
+                            "cancelled": False, "started": time.time(), "mic_started": time.monotonic(), "edit": editing, "chosen_mic": self.store["mic"]}
+        self.opener.submit(self._open_dictation, s, s["chosen_mic"])
         self.set("recording")
         self._sound("begin")
         try:
@@ -684,10 +647,20 @@ class Controller(QObject):
         s = self.session
         if not s or s.get("ending"):
             return
-        if self.engine.remote and s["mode"] == "auto" and not s.get("asked") and len(s["recorder"].parts) >= 60:  # 3 s
+        r = s["recorder"]
+        now = time.monotonic()
+        notice, until = s.get("mic_notice", ("", 0))
+        warning = r.warning(s["mic_started"]) if r else "Your microphone sends no sound" if now - s["mic_started"] >= 1.5 else ""
+        note = notice if now < until else warning
+        if note != self.note:
+            self.set(self.phase, note)
+        if r and not s.get("recovering") and r.lost():
+            s["recovering"] = True
+            self.opener.submit(self._recover_mic, s)
+        if r and self.engine.remote and s["mode"] == "auto" and not s.get("asked") and len(r.parts) >= 60:  # 3 s
             s["asked"] = True
-            self.worker.submit(self._language, s, s["recorder"].peek())
-        piece = s["recorder"].take()
+            self.worker.submit(self._language, s, r.peek())
+        piece = r.take() if r else None
         if piece is not None:
             s["asked"] = False
             s["chunks"].append(piece)
@@ -728,8 +701,7 @@ class Controller(QObject):
             self.quiet.back()
         except Exception as e:
             log(e)
-        s["recorder"].stop()
-        self.opener.submit(self._open_ahead)
+        self.opener.submit(self._close_dictation, s)
         return s
 
     def finish(self):
@@ -737,21 +709,33 @@ class Controller(QObject):
         if not s or s.get("ending"):
             return
         s["ending"], s["seconds"] = True, time.time() - s["started"]
-        self.set("working")
+        self.set("working", s.get("mic_problem", ""))
         self._sound("end")
         QTimer.singleShot(200, lambda: self._finish(s))  # people let go of the key on the last syllable
 
     def _finish(self, s):
-        if self.session is not s:
-            return
-        self._end()
-        audio = s["recorder"].take(True)
+        if self.session is s:
+            self._end()
+
+    def _close_dictation(self, s):
+        r = s["recorder"]
+        if r:
+            self.inputs.close(r)
+        if not s.get("cancelled") or s.get("tap"):
+            self.mic_closed.emit(s, r.take(True) if r else np.zeros(0, np.float32))
+        self.inputs_changed.emit()
+        self._open_ahead()
+
+    def _mic_closed(self, s, audio):
+        if s.get("mic_problem") and not self.session and self.phase == "working":
+            self.set("working", s["mic_problem"])
         if "chunks" in s:
             try:
-                self._keep_recording(s, audio, s.get("short", False))
+                self._keep_recording(s, audio, s.get("tap") or s.get("short", False))
             except Exception as e:
                 log(e)
-        self.worker.submit(self._last, s, audio)
+        if not s["cancelled"]:
+            self.worker.submit(self._last, s, audio)
 
     def _last(self, s, audio):
         try:
@@ -848,7 +832,7 @@ class Controller(QObject):
                     self.last_window = None  # what comes next starts a new text
             if not text and not problem:
                 try:
-                    problem = empty_reason(np.concatenate([*s.get("chunks", ()), audio]), s.get("short", False))
+                    problem = s.get("mic_problem") or empty_reason(np.concatenate([*s.get("chunks", ()), audio]), s.get("short", False))
                 except Exception as e:
                     log(e)
             self.finished.emit(None, text, problem or "")
@@ -939,24 +923,54 @@ class Controller(QObject):
             self._meetings = meeting.load(self.meetings_folder)
         return self._meetings
 
-    def start_meeting(self):
-        if self.meeting and self.meeting.state == "listening":
-            return True
+    def _dictating(self):
+        return bool(self.session) or self.phase == "working"
 
-        def microphone():
-            return self.new_microphone(lambda v: None)
+    def test_microphone(self, on_level, done):
+        r = None
         try:
-            m = meeting.Meeting(self.meetings_folder, self.engine, self.store, microphone, self.store["meeting_pc"], lambda: bool(self.session) or self.phase == "working", self.meeting_changed.emit)
+            if not self.session:
+                self._drop_ahead()
+                r = self.inputs.open(Recorder(on_level), self.store["mic"], refresh=True)
+                self.test_mic = r
+        except Exception as e:
+            log(e)
+        done(r)
+        self.inputs_changed.emit()
+
+    def start_meeting(self, ready):
+        if not self.meeting_starting and not (self.meeting and self.meeting.state == "listening"):
+            self.meeting_starting = True
+            self.opener.submit(self._start_meeting, ready)
+
+    def _start_meeting(self, ready):
+        def microphone(failed=""):
+            r = self.inputs.open(Recorder(lambda v: None), self.store["mic"] if not failed else "",
+                                 failed=failed, refresh=True)
+            if failed:
+                self.said.emit(f"Microphone changed to {r.name}")
+            return r
+
+        self._drop_ahead()
+        try:
+            m = meeting.Meeting(self.meetings_folder, self.engine, self.store, microphone, self.store["meeting_pc"], self._dictating, self.meeting_changed.emit,
+                                close_mic=self.inputs.close)
             m.me = self.my_voice.centre if self.store["learn_voice"] else None
         except Exception as e:
             log(e)
-            self.show(why_no_microphone(), 6)
-            return False
+            m = None
+        self.meeting_started.emit(m, ready)
+        self._open_ahead()
+
+    def _meeting_started(self, m, ready):
+        self.meeting_starting = False
+        if m is None:
+            return self.show(NO_MIC, 6)
         self.meetings().insert(0, m.data)
         self.meeting = m
         self.worker.submit(self.engine.prepare, self.store["mode"])
         self.meeting_changed.emit()
-        return True
+        ready(m)
 
     def _look_for_call(self):
         try:
@@ -984,9 +998,11 @@ class Controller(QObject):
                     return
                 if self.store["auto_meeting"] == "ask":
                     self.show(f"{name} call. " + (f"{self.hot('meeting')} takes notes" if self.hot("meeting") else "Right-click me to take notes"), 12)
-                elif self.start_meeting():
-                    c["notes"] = self.meeting
-                    self.show(f"{name}: taking notes" + (f". {self.hot('meeting')} stops" if self.hot("meeting") else ""), 8)
+                else:
+                    def taking_notes(m):
+                        c["notes"] = m
+                        self.show(f"{name}: taking notes" + (f". {self.hot('meeting')} stops" if self.hot("meeting") else ""), 8)
+                    self.start_meeting(taking_notes)
         elif c and now - c["last"] > 40:  # long enough for a change of headset or a lost connection
             self.call = None
             if c["notes"] and c["notes"] is self.meeting and self.meeting.state == "listening":
@@ -998,8 +1014,8 @@ class Controller(QObject):
         if self.meeting and self.meeting.state == "listening":
             self.stop_meeting()
             self.show("Notes stopped. Writing the summary…", 6)
-        elif self.start_meeting():
-            self.show("Taking notes" + (f". {self.hot('meeting')} stops" if self.hot("meeting") else ""), 5)
+        else:
+            self.start_meeting(lambda _: self.show("Taking notes" + (f". {self.hot('meeting')} stops" if self.hot("meeting") else ""), 5))
 
     def _meeting_done(self):
         m = self.meeting
@@ -1099,36 +1115,73 @@ class Controller(QObject):
             self.meeting.stop(last)
 
     def save_meeting(self, data):
-        try:
-            meeting.save(self.meetings_folder, data)
-        except OSError as e:
-            log(e)
+        def write():
+            try:
+                if any(d is data for d in self.meetings()):
+                    meeting.save(self.meetings_folder, data)
+            except OSError as e:
+                log(e)
+        self.meeting_files.submit(write)
 
     def delete_meeting(self, data):
         self._meetings = [d for d in self.meetings() if d is not data]
-        meeting.delete(self.meetings_folder, data)
+        self.meeting_files.submit(meeting.delete, self.meetings_folder, data)
 
-    def think(self, data, question=""):
-        """In the background: answers a question about a meeting, or writes its summary again."""
-        if self.thinking or not self.engine.editor:
+    def _think(self, work, ready, fallback):
+        if self.thinking:
             return
         self.thinking = True
 
-        def work():
+        def run():
             try:
-                if question:
-                    text = meeting.answer(data, question, self.engine.editor) or "No answer. Your server may not be reachable; try again in a minute."
-                else:
-                    done = meeting.summarise(data, self.engine.editor, self.store["summary_language"])
-                    text = "" if done else "That didn't work: too little was said, or your server isn't reachable."
-                    if done and data in self.meetings():
-                        self.save_meeting(data)
+                result = work()
             except Exception as e:
                 log(e)
-                text = "That didn't work. Please try again."
+                result = fallback
             self.thinking = False
-            self.answered.emit(data, text)
-        threading.Thread(target=work, daemon=True, name="thinking").start()
+            ready(result)
+        threading.Thread(target=run, daemon=True, name="thinking").start()
+
+    def think(self, data, question):
+        problem = "No answer. Your server may not be reachable; try again in a minute."
+        self._think(lambda: meeting.answer(data.copy(), question, self.engine.editor, self._dictating) or problem,
+                    lambda text: self.answered.emit(data, text), problem)
+
+    def ask_all_meetings(self, question, folder):
+        saved = tuple(self._meetings) if self._meetings is not None else None
+
+        def work():
+            every = meeting.load(self.meetings_folder) if saved is None else saved
+            return meeting.ask_all((d.copy() for d in every), question, self.engine.editor, folder, self._dictating)
+        self._think(work, lambda result: self.meetings_answered.emit(*result), ("Couldn't read your meetings. Try again.", "", []))
+
+    def missed(self, minutes):
+        m = self.meeting
+        if not m or m.state != "listening":
+            return
+        lines, seconds = m.data["lines"], time.time() - m.began
+        language = self.store["summary_language"]
+        problem = "Couldn't catch you up. Try again when your server is reachable."
+        self._think(lambda: meeting.catch_up(lines, seconds, minutes, self.engine.editor, language, self._dictating),
+                    lambda text: self.answered.emit(m.data, text), problem)
+
+    def rewrite_meeting(self, data, language, kind):
+        before = data.copy()
+        self._think(lambda: meeting.rewrite(before, self.engine.editor, language, kind, self._dictating),
+                    lambda result: self.meeting_rewritten.emit(data, before, result), None)
+
+    def _meeting_rewritten(self, data, before, result):
+        if not any(d is data for d in self.meetings()):
+            return
+        if result is None:
+            text = "Couldn't write a new summary. Check your server or try again."
+        elif data["lines"] is not before["lines"] or any(data[key] != before[key] for key in ("title", "summary")):
+            text = "The meeting changed while I was writing. Try again."
+        else:
+            data.update(result)
+            self.save_meeting(data)
+            text = ""
+        self.answered.emit(data, text)
 
     def _again(self, text):
         """Ctrl+Alt+Z types the last dictation once more."""
@@ -1137,7 +1190,9 @@ class Controller(QObject):
             win.type_text(text, program)
 
     def _deliver(self, error, text, problem):
-        if self.phase == "working":
+        mic_problem = ""
+        if self.phase == "working" and not self.session:
+            mic_problem = self.note
             self.set("idle")
         if error:
             self.show("That didn't work. Please try again")
@@ -1160,6 +1215,8 @@ class Controller(QObject):
                 QGuiApplication.clipboard().setText(text)
                 why = {"admin": "That app runs as administrator", "nowhere": "No text field"}.get(problem, "Couldn't type here")
                 self.show(f"{why}. Click where you want it, then Ctrl+V", 8)
+            elif mic_problem:
+                self.show(mic_problem, 6)
 
     def _deliver_retry(self, text, raw, problem):
         if self.phase == "working" and not self.session:
@@ -1210,12 +1267,11 @@ class Pill(QWidget):
 
     def goal(self):
         p = self.c.phase
-        if self.c.language_note:
-            return QFontMetrics(self.font_).horizontalAdvance(self.c.language_note) + 36.0, 38.0
+        note = self.c.note or self.c.language_note
+        if note:
+            return QFontMetrics(self.font_).horizontalAdvance(note) + 36.0, 38.0
         if p == "idle":
             return (60.0, 24.0) if self.hover else (42.0, 9.0)
-        if p == "note":
-            return QFontMetrics(self.font_).horizontalAdvance(self.c.note) + 36.0, 38.0
         return (190.0 if p == "free" else 124.0), 38.0
 
     def refresh(self):
@@ -1272,6 +1328,7 @@ class Pill(QWidget):
         (sw, sh), phase, mid = self.shape, self.c.phase, QPointF(self.width() / 2, self.height() / 2)
         box = QRectF(mid.x() - sw / 2, mid.y() - sh / 2, sw, sh)
         language = self.c.language_note
+        note = self.c.note or language
         quiet = phase == "idle" and not language and not self.hover
         p.setPen(QColor(255, 255, 255, 60))
         p.setBrush(QColor(128, 128, 128, 120) if quiet else QColor(18, 20, 26, 240))
@@ -1279,9 +1336,9 @@ class Pill(QWidget):
         p.setClipRect(box)
         p.setPen(Qt.NoPen)
         p.setBrush(Qt.white)
-        if language:
+        if note:
             p.setPen(Qt.white); p.setFont(self.font_)
-            p.drawText(box, Qt.AlignCenter, language)
+            p.drawText(box, Qt.AlignCenter, note)
         elif phase == "idle" and self.hover:
             p.drawEllipse(mid, 4, 4)
         elif phase in ("recording", "free"):
@@ -1301,9 +1358,6 @@ class Pill(QWidget):
                 p.drawEllipse(QPointF(mid.x() - 12 + i * 12, mid.y()), 3, 3)
         if self.c.meeting and self.c.meeting.state == "listening" and phase == "idle" and not language and not self.hover:
             p.setClipping(False); p.setBrush(QColor(235, 64, 52)); p.drawEllipse(mid, 4.5, 4.5)  # taking meeting notes
-        if phase == "note" and not language:
-            p.setPen(Qt.white); p.setFont(self.font_)
-            p.drawText(box, Qt.AlignCenter, self.c.note)
 
     def enterEvent(self, _):
         self.hover = True
@@ -1363,7 +1417,7 @@ class App:
         self.qt.setWindowIcon(icon())
         self.store = store or Store()
         self.c = Controller(self.store, engine or Engine())
-        self.settings = Window(self.c, MODES, microphones())
+        self.settings = Window(self.c, MODES)
         self.menu = QMenu()
         group = QActionGroup(self.menu)
         for mode, text in MODES.items():
