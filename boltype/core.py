@@ -276,7 +276,7 @@ def apply_dictionary(words, text):
                     continue
                 d = _distance(got, key)
                 if d <= limit:
-                    if not prev_ok and can_match:
+                    if can_match and (d == 0 or not prev_ok):
                         score = (d, abs(n - wc), -klen)
                         if best_score is None or score < best_score:
                             best, best_score = (want, n), score
@@ -453,9 +453,10 @@ def code_words(text, known=()):
                         want = unique.get(key)
                         if want:
                             # Skip tokens already joined by '_', '-' or '.'
-                            if i > 0 and text[tokens[i].start() - 1] in "_-.@":
+                            start, end = tokens[i].start(), tokens[i + n - 1].end()
+                            if start and text[start - 1] in "_-.@":
                                 continue
-                            if i + n < total and text[tokens[i + n - 1].end()] in "_-.":
+                            if re.match(r"[_-]|\.\w", text[end:end + 2]):
                                 continue
                             hit = (want, n)
                             break
@@ -536,7 +537,7 @@ def english_words(text):
                 w = m[1]
                 if w in _UNSURE:
                     i = pos.get(m.start())
-                    if i is None or has_dev or not all(x.isascii() or x in _ENGLISH for x in ws[max(0, i - 3):i + 4]):
+                    if i is None or has_dev or (w == "मी" and not ok(ws)) or not all(x.isascii() or x in _ENGLISH for x in ws[max(0, i - 3):i + 4]):
                         return w
                 out = _ENGLISH[w]
                 if cap and not clause[:m.start()].strip():
@@ -588,6 +589,10 @@ def corrected(text):
 
 
 _NTH = ["1|one|एक|१", "2|two|दोन|दो|२", "3|three|तीन|३", "4|four|चार|४", "5|five|पाच|पांच|पाँच|५", "6|six|सहा|छह|६", "7|seven|सात|७", "8|eight|आठ|८", "9|nine|नऊ|नौ|९"]
+_NUMBER_LABELS = frozenset(
+    "room flat house gate platform bus seat roll phone mobile question chapter page unit lecture floor road plot shop table ward "
+    "खोली घर गेट फ्लॅट प्रश्न धडा पान कमरा मकान सवाल पाठ".split()
+)
 _ORD_GROUPS = (
     ["first|firstly", "second|secondly", "third|thirdly", "fourth|fourthly", "fifth|fifthly"],
     ["पहिलं|पहिला|पहला|पहली", "दुसरं|दुसरा|दूसरा|दूसरी", "तिसरं|तिसरा|तीसरा|तीसरी", "चौथं|चौथा|चौथी", "पाचवं|पाचवा|पांचवा|पाँचवा|पांचवी|पाँचवी"],
@@ -608,11 +613,15 @@ def listed(text):
     """"number one buy milk number two call Ravi" or "first ... second ... third ..." -> a numbered list."""
     marks, at = [], 0
     for words in _NTH:
-        m = re.compile(rf"[,.:]?\s*{_L}(?:number|point|नंबर|पॉइंट|पॉईंट)\s+(?:{words}){_R}[,.:]?\s*", re.I).search(text, at)
+        m = re.compile(rf"[,.:]?\s*{_L}(number|point|नंबर|पॉइंट|पॉईंट)\s+(?:{words}){_R}[,.:]?\s*", re.I).search(text, at)
         if not m:
             break
         marks.append(m); at = m.end()
     if len(marks) >= 2:
+        before = [re.search(r"([\w\u0900-\u097F]+)[ \t]+$", text[:m.start(1)]) for m in marks[:2]]
+        first, second = (m[1].lower() if m else "" for m in before)
+        if first and (first == second or first in _NUMBER_LABELS):
+            return text
         done = _format_list(text, marks)
         if done is not None:
             return done

@@ -577,7 +577,7 @@ class Controller(QObject):
             log(e)
         try:
             if (self.store["screen_names"] or self.store["code"]) and not editing:
-                self.context.look()
+                self.session["context"] = self.context.look()
         except Exception as e:
             log(e)
         self.worker.submit(self.engine.prepare, self.store["mode"], bool(editing) or self.store["grammar"])  # loads while you are still talking
@@ -654,17 +654,19 @@ class Controller(QObject):
                     and not re.search(r"[\u0900-\u097F]", "".join(s["texts"])):  # English only: the model spoils mixed text
                 text = self.engine.editor.clean(text)
             window, program, problem = win.target() if text else (None, "", None)
+            ticket = s.get("context")
             if text and window and program not in win.TERMINALS and d["screen_names"]:
                 try:
-                    text = self.context.spell(text)
+                    text = self.context.spell(text, ticket, window)
                 except Exception as e:
                     log(e)
             if text and window and program in win.EDITORS and d["code"]:
+                idents = []
                 try:
-                    idents = self.context.identifiers()
-                    text = code_words(text, idents)
+                    idents = self.context.identifiers(ticket, window)
                 except Exception as e:
                     log(e)
+                text = code_words(text, idents)
             if d["paragraphs"] and window and program not in win.TERMINALS and program not in win.EDITORS and self.style(window, program)[0] != "chat":
                 text = paragraphs(text)
             text = apply_corrections([[a, b.replace("\n", "\\n")] for a, b in d["snippets"]], text)
@@ -694,10 +696,6 @@ class Controller(QObject):
                 self.watcher.submit(self._learn_voice, s["voice"])
         except Exception as e:
             log(e)
-            try:
-                self.quiet.back()
-            except Exception as e2:
-                log(e2)
             self.finished.emit(e, "", "")
 
     def _learn_voice(self, audio):
@@ -768,10 +766,6 @@ class Controller(QObject):
             self._change({"edit": what, "texts": [order]})
         except Exception as e:
             log(e)
-            try:
-                self.quiet.back()
-            except Exception as e2:
-                log(e2)
             self.finished.emit(e, "", "")
 
     # ---- meetings

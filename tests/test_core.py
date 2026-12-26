@@ -4,6 +4,14 @@ import numpy as np
 from boltype.core import *
 
 
+def fake_windows_storage(name, raw):
+    import zlib
+    try:
+        return zlib.compress(raw) if name == "CryptProtectData" else zlib.decompress(raw)
+    except zlib.error as e:
+        raise OSError("Invalid test data") from e
+
+
 class Keys(unittest.TestCase):
     def test_hold(self):
         m = KeyMachine()
@@ -100,43 +108,54 @@ class Keys(unittest.TestCase):
         d = tempfile.mkdtemp(); self.assertEqual(Store(d)["styles"], {"email": "formal", "chat": "light", "work": "", "other": ""})
         json.dump({"chat": "small"}, open(os.path.join(d, "settings.json"), "w")); s = Store(d); self.assertEqual(s["styles"]["chat"], "small"); s["styles"] = {**s["styles"], "chat": ""}; self.assertEqual(Store(d)["styles"]["chat"], "")
     def test_drive(self):
-        """The whole way against a stand-in for Google on this PC."""
-        import http.server, json, os, tempfile, threading, urllib.parse, urllib.request
+        """The Drive flow with in-process HTTP stand-ins."""
+        import io, json, tempfile, urllib.error, urllib.parse
+        from contextlib import nullcontext
+        from unittest.mock import Mock, patch
         from boltype import drive as D
         files, seen = {}, {"grants": [], "revoked": 0, "scope": D.SCOPE, "refresh_ok": True}
-        class G(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *a): pass
-            def out(self, d, code=200):
-                b = json.dumps(d).encode(); self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
-            def do_GET(self):
-                self.out({"files": [{"id": k} for k, v in files.items() if v["mimeType"] == D.DIR and not v.get("trashed")]})
-            def do_POST(self):
-                raw = self.rfile.read(int(self.headers["Content-Length"]))
-                if self.path == "/token":
-                    q = dict(urllib.parse.parse_qsl(raw.decode())); seen["grants"].append(q)
-                    if q["grant_type"] == "refresh_token" and not seen["refresh_ok"]: return self.out({"error": "invalid_grant"}, 400)
-                    return self.out({"access_token": "A", "expires_in": 3600, "scope": seen["scope"], **({"refresh_token": "R"} if "code" in q else {})})
-                if self.path == "/revoke": seen["revoked"] += 1; return self.out({})
-                assert self.headers["Authorization"] == "Bearer A"
-                i = self.path.split("?")[0].split("/files")[1].strip("/")
-                if self.command == "PATCH" and i not in files: return self.out({}, 404)
-                about = json.loads(raw if "json" in self.headers["Content-Type"] else raw.decode().split("\r\n\r\n")[1].split("\r\n--")[0])
-                i = i or f"f{len(files)}"; files[i] = {**files.get(i, {}), **about, "raw": raw.decode()}; self.out({"id": i, "trashed": files[i].get("trashed", False)})
-            do_PATCH = do_POST
-        s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), G); threading.Thread(target=s.serve_forever, daemon=True).start()
-        u = f"http://127.0.0.1:{s.server_port}"; old = D.TOKEN, D.API, D.REVOKE; D.TOKEN, D.API, D.REVOKE = u + "/token", u, u + "/revoke"
+        def reply(d):
+            return io.BytesIO(json.dumps(d).encode())
+        def request(req, timeout):
+            url, method, raw = req.full_url, req.get_method(), req.data
+            if url == D.TOKEN:
+                seen["grants"].append(dict(urllib.parse.parse_qsl(raw.decode())))
+                if not seen["refresh_ok"]:
+                    raise urllib.error.HTTPError(url, 400, "", None, reply({"error": "invalid_grant"}))
+                return reply({"access_token": "A", "refresh_token": "R", "scope": seen["scope"], "expires_in": 3600})
+            if url == D.REVOKE:
+                seen["revoked"] += 1
+                return reply({})
+            self.assertTrue(url.startswith(D.API + "/"))
+            self.assertEqual(req.get_header("Authorization"), "Bearer A")
+            if method == "GET":
+                return reply({"files": [{"id": k} for k, v in files.items() if v["mimeType"] == D.DIR and not v.get("trashed")]})
+            i = urllib.parse.urlparse(url).path.split("/files")[1].strip("/")
+            if method == "PATCH" and i not in files:
+                raise urllib.error.HTTPError(url, 404, "", None, reply({}))
+            raw = raw.decode()
+            about = json.loads(raw if "json" in req.get_header("Content-type") else raw.split("\r\n\r\n")[1].split("\r\n")[0])
+            i = i or f"f{len(files)}"; files[i] = {**files.get(i, {}), **about, "raw": raw}
+            return reply({"id": i, "trashed": files[i].get("trashed", False)})
+        server = Mock(server_port=12345)
+        def listen(address, handler):
+            server.get = handler.do_GET
+            return nullcontext(server)
         d = tempfile.mkdtemp(); key = os.path.join(d, "k.json")
         with open(key, "w") as f: json.dump({"installed": {"client_id": "me", "client_secret": "hush"}}, f)
         def browser(url, bad=False):
             q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query)); self.assertEqual((q["scope"], q["code_challenge_method"]), (D.SCOPE, "S256"))
             def go():
-                try: urllib.request.urlopen(q["redirect_uri"] + "/?code=evil&state=wrong")
-                except urllib.error.HTTPError: pass
-                if not bad: urllib.request.urlopen(q["redirect_uri"] + "/?code=C&state=" + q["state"])
-            threading.Thread(target=go, daemon=True).start()
-        try:
+                incoming = Mock(path="/?code=evil&state=wrong")
+                server.get(incoming); incoming.send_response.assert_called_once_with(404)
+                if not bad:
+                    incoming = Mock(path="/?code=C&state=" + q["state"])
+                    server.get(incoming); incoming.send_response.assert_called_once_with(200)
+            server.handle_request.side_effect = go
+        with patch.object(D.http.server, "HTTPServer", side_effect=listen), patch.object(D.urllib.request, "urlopen", side_effect=request), patch.object(D, "_windows", fake_windows_storage):
             x = D.Drive(d)
-            with self.assertRaises(D.Problem): x.connect(key, lambda url: browser(url, True), wait=1.5)
+            with self.assertRaises(D.Problem):
+                x.connect(key, lambda url: browser(url, True), stop=lambda: server.handle_request.called)
             self.assertEqual(seen["grants"], [])
             seen["scope"] = "other"
             with self.assertRaises(D.Problem): x.connect(key, browser)
@@ -153,8 +172,6 @@ class Keys(unittest.TestCase):
             with self.assertRaisesRegex(D.Problem, "sign in again"): y.save("n", "x")
             x.disconnect(); self.assertEqual(seen["revoked"], 1); self.assertFalse(os.path.exists(x.path) or x.connected)
             with self.assertRaises(D.Problem): x.read_key(__file__)
-        finally:
-            D.TOKEN, D.API, D.REVOKE = old; s.shutdown(); s.server_close()
     def test_speakers(self):
         from boltype import meeting as M
         from boltype.voices import group
@@ -247,6 +264,8 @@ class Keys(unittest.TestCase):
         m.stop(m.began + 25); m.thread.join(15); self.assertEqual((m.state, m.problem, len(opened)), ("done", "", 1)); self.assertFalse(opened[0].on); self.assertTrue(m.data["lines"])
     def test_my_voice(self):
         import tempfile
+        from unittest.mock import patch
+        self.enterContext(patch("boltype.myvoice._windows", fake_windows_storage))
         from boltype.app import Store
         from boltype.meeting import name_voices
         from boltype.myvoice import MyVoice
@@ -375,6 +394,22 @@ class Text(unittest.TestCase):
                   "वी आर", "हा दोन्ही model download कर", "जो collar है हा collar नहीं", "त्याच्या through आपण"):
             self.assertEqual(e(a), a)
 
+    def test_short_marathi_clause_in_english_dictation(self):
+        self.assertEqual(english_words("Everything is set up. मी ready."), "Everything is set up. मी ready.")
+        self.assertEqual(english_words("मी ready."), "मी ready.")
+
+    def test_dictionary_initial(self):
+        self.assertEqual(apply_dictionary(["Robert K"], "talk to Robert K today"), "talk to Robert K today")
+
+    def test_numbered_labels(self):
+        for said in ("room number one is upstairs room number two is downstairs",
+                     "ticket number one is open ticket number two is closed",
+                     "platform number one is closed number two is open",
+                     "खोली नंबर एक इथे आहे नंबर दोन तिथे आहे"):
+            self.assertEqual(listed(said), said)
+        self.assertEqual(listed("shopping list number one buy milk number two call Ravi"),
+                         "shopping list\n1. Buy milk\n2. Call Ravi")
+
     def test_paragraphs_and_ordinals(self):
         from boltype.core import listed, paragraphs
         self.assertEqual(paragraphs("Short text. Just two sentences."), "Short text. Just two sentences.")
@@ -441,6 +476,114 @@ class Text(unittest.TestCase):
         self.assertIn("userName", idents); self.assertIn("total_price", idents)
         self.assertEqual(code_words("set user name to total price", idents), "set userName to total_price")
         self.assertEqual(code_words("set user name", ["userName", "user_name"]), "set user name")
+
+    def test_period_after_identifier(self):
+        self.assertEqual(code_words("set user name. Then save.", ["userName"]), "set userName. Then save.")
+        self.assertEqual(code_words("set user name.other", ["userName"]), "set user name.other")
+
+    def test_context_matches_dictation_and_window(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from boltype import app
+        front = (11, 3)
+        reader = Mock(read=Mock(return_value="call Santole and set userName"), real_word=Mock(return_value=False))
+        with patch("boltype.learn.Reader", return_value=reader), patch.object(app.win, "title_of", return_value=""):
+            context = app.Context(lambda: front)
+            ticket = context.look()
+            self.assertEqual(context.identifiers(ticket, 11, timeout=2), ["userName"])
+            self.assertEqual(context.spell("call santol", ticket, 11), "call Santole")
+            front = (12, 3)  # another window of the same program
+            self.assertEqual(context.spell("call santol", ticket, 12), "call santol")
+            self.assertEqual(context.identifiers(ticket, 12), [])
+            d = dict(app.DEFAULTS, code=True, screen_names=True, grammar=False, learn=False, learn_voice=False)
+            c = SimpleNamespace(_piece=Mock(), store=Mock(data=d), context=context, style=Mock(return_value=("work", "")),
+                                last_window=None, keys=Mock(), finished=Mock())
+            with patch.object(app.win, "target", return_value=(12, "code.exe", None)), patch.object(app.win, "type_text", return_value=True) as paste:
+                app.Controller._last(c, {"context": ticket, "edit": None, "texts": ["set user name to snake case total price."]}, None)
+                paste.assert_called_once_with("Set user name to total_price.", "code.exe")
+            current = context.look()
+            self.assertEqual(context.identifiers(current, 12, timeout=2), ["userName"])
+            front = (11, 3)
+            self.assertEqual(context.identifiers(ticket, 11), [])
+
+            def read_after_switch(_):
+                nonlocal front
+                front = (12, 3)
+                return "call Santole and set userName"
+
+            reader.read.side_effect = read_after_switch
+            switched = context.look()
+            self.assertTrue(context._done.wait(2))
+            front = (11, 3)
+            self.assertEqual(context.identifiers(switched, 11), [])
+            self.assertEqual(context.spell("call santol", switched, 11), "call santol")
+
+    def test_dictation_errors_do_not_restore_audio_again(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from boltype import app
+        error = RuntimeError("transcription failed")
+        s = {"recorder": Mock()}
+        c = SimpleNamespace(session=s, quiet=Mock(), ticker=Mock(), opener=Mock(), _open_ahead=Mock(),
+                            _piece=Mock(side_effect=error), _change=Mock(side_effect=error), finished=Mock())
+        c._end = lambda: app.Controller._end(c)
+        c._last = lambda *args: app.Controller._last(c, *args)
+        c.worker = SimpleNamespace(submit=lambda fn, *args: fn(*args))
+        with patch.object(app, "log"):
+            app.Controller._finish(c, s)
+            c.quiet.back.assert_called_once_with()
+            c.finished.emit.assert_called_once_with(error, "", "")
+            c.finished.reset_mock()
+            app.Controller._ordered(c, ("old text", 11), "rewrite it")
+            c.quiet.back.assert_called_once_with()
+            c.finished.emit.assert_called_once_with(error, "", "")
+
+    def test_quiet_retries_only_failed_sessions(self):
+        import json, tempfile, threading
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from boltype import quiet
+
+        exhausted = threading.Event()
+        stuck = Mock()
+
+        def fail(on):
+            if not on:
+                if stuck.call_count == 7:  # one mute, one restore, five retries
+                    exhausted.set()
+                raise OSError("unmute failed")
+
+        stuck.side_effect = fail
+        flaky = Mock(side_effect=[None, OSError("unmute failed"), None])
+        gone, replacement, other = Mock(), Mock(), Mock()
+
+        def session(sid, mute, app=""):
+            return SimpleNamespace(id=sid, pid=2, active=True, muted=False, app=app, mute=mute)
+
+        a, b, c = session("stuck", stuck), session("flaky", flaky), session("gone", gone, "player")
+        cur = [a, b, c]
+        sessions = Mock(side_effect=lambda: list(cur))
+        self.assertEqual(quiet.RETRY_EVERY, 1)
+        with tempfile.TemporaryDirectory() as folder, patch.object(quiet, "RETRY_EVERY", 0.025):
+            path = os.path.join(folder, "quiet.json")
+            q = quiet.Quiet(path, sessions=sessions, pid=99)
+            try:
+                q.hush(); q._jobs.join()
+                cur[:] = [a, b, session("other", other)]
+                q.back(); q._jobs.join()
+                cur.append(session("reopened", replacement, "player"))
+                self.assertTrue(exhausted.wait(3))
+                self.assertFalse(threading.Event().wait(0.1))
+                self.assertEqual([call.args for call in stuck.call_args_list], [(True,)] + [(False,)] * 6)
+                self.assertEqual([call.args for call in flaky.call_args_list], [(True,), (False,), (False,)])
+                self.assertEqual(sessions.call_count, 7)
+                gone.assert_called_once_with(True)
+                other.assert_not_called()
+                replacement.assert_not_called()
+                with open(path) as f:
+                    self.assertEqual(set(json.load(f)), {"stuck", "gone"})
+            finally:
+                q.close()
 
     def test_quiet_restore(self):
         import json, tempfile

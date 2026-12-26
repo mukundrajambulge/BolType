@@ -16,6 +16,7 @@ IID_SESSION_CTRL2 = "bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"
 IID_SIMPLE_VOLUME = "87CE5498-68D6-44E5-9215-6DA47EF883D8"
 E_RENDER, DEVICE_STATE_ACTIVE, CLSCTX_ALL, ACTIVE = 0, 1, 23, 1
 MAX_AGE = 7 * 86400
+RETRY_EVERY, RETRY_LIMIT = 1, 5
 
 
 class _Session:
@@ -107,6 +108,7 @@ class Quiet:
         self.pid = os.getpid() if pid is None else pid
         self.muted = {}       # {sid: {"app": app, "at": ts}} for current hush
         self._leftovers = {}  # {sid: {"app": app, "at": ts}} from earlier hush/crash
+        self._retries = {}    # {sid that failed: (next try, tries left, leftover ids)}
         self._hushed = False
         self._jobs = queue.Queue()
         self._thread = threading.Thread(target=self._run, daemon=True, name="quiet")
@@ -134,7 +136,18 @@ class Quiet:
             pass
         try:
             while True:
-                job = self._jobs.get()
+                try:
+                    if self._retries:
+                        due = min(entry[0] for entry in self._retries.values())
+                        job = self._jobs.get(timeout=max(0, due - time.monotonic()))
+                    else:
+                        job = self._jobs.get()
+                except queue.Empty:
+                    try:
+                        self._retry_due()
+                    except Exception as e:
+                        self.log(e)
+                    continue
                 try:
                     if job is None:
                         break
@@ -163,17 +176,17 @@ class Quiet:
             if close:
                 close()
 
-    def _restore(self, pending, items):
+    def _restore(self, pending, items, only=None):
         now = time.time()
         remaining = {sid: info for sid, info in pending.items() if now - info["at"] <= MAX_AGE}
-        if not remaining:
-            return {}, len(remaining) != len(pending)
         present_ids = {s.id for s in items if s.id}
-        changed = len(remaining) != len(pending)
+        failed = {}
         for s in items:
             if not remaining:
                 break
-            if s.id in remaining:
+            if only is not None:
+                hits = [eid for eid in only.get(s.id, ()) if eid in remaining]
+            elif s.id in remaining:
                 hits = [s.id]
             else:
                 app = getattr(s, "app", "")
@@ -184,11 +197,37 @@ class Quiet:
                 s.mute(False)
             except Exception as e:
                 self.log(e)
+                failed[s.id] = hits
                 continue
             for eid in hits:
                 remaining.pop(eid, None)
-            changed = True
-        return remaining, changed
+        return remaining, failed
+
+    def _track_retries(self, failed):
+        now = time.monotonic()
+        self._retries = {sid: (*self._retries.get(sid, (now + RETRY_EVERY, RETRY_LIMIT))[:2], hits)
+                         for sid, hits in failed.items() if any(eid in self._leftovers for eid in hits)}
+
+    def _retry_due(self):
+        now = time.monotonic()
+        due = {sid: hits for sid, (at, _, hits) in self._retries.items() if at <= now}
+        if not due:
+            return
+        for sid, hits in due.items():
+            _, left, _ = self._retries.pop(sid)
+            if left > 1:
+                self._retries[sid] = (now + RETRY_EVERY, left - 1, hits)
+        items = self._sessions()
+        try:
+            remaining, failed = self._restore(self._leftovers, items, only=due)
+        finally:
+            self._close_sessions(items)
+        for sid in due.keys() - failed.keys():
+            self._retries.pop(sid, None)
+        changed = remaining != self._leftovers
+        self._leftovers = remaining
+        if changed:
+            self._save_or_remove({**remaining, **self.muted})
 
     def _save_or_remove(self, entries):
         if entries:
@@ -203,7 +242,10 @@ class Quiet:
         try:
             if self._leftovers:
                 items = self._sessions()
-                self._leftovers, changed = self._restore(self._leftovers, items)
+                remaining, failed = self._restore(self._leftovers, items)
+                changed = remaining != self._leftovers
+                self._leftovers = remaining
+                self._track_retries(failed)
                 if changed:
                     self._save_or_remove(self._leftovers)
             if self._busy is not None:
@@ -238,12 +280,13 @@ class Quiet:
             return
         items = self._sessions()
         try:
-            remaining, _ = self._restore(pending, items)
+            remaining, failed = self._restore(pending, items)
         finally:
             self._close_sessions(items)
         self.muted = {}
         self._hushed = False
         self._leftovers = remaining
+        self._track_retries(failed)
         self._save_or_remove(remaining)
 
     def _read(self):

@@ -121,25 +121,27 @@ class Context:
             self._names = []
             self._identifiers = []
             self._done.clear()
-        self._jobs.put(("look", gen, hwnd, pid))
+        ticket = (gen, hwnd, pid)
+        self._jobs.put(("look", ticket))
+        return ticket
 
-    def names(self, timeout=0.3):
+    def _matches(self, ticket, window):
+        return ticket and window and ticket[0] == self._gen and ticket[1] == window and self.front() == ticket[1:]
+
+    def identifiers(self, ticket, window, timeout=0.3):
+        if not self._matches(ticket, window):
+            return []
         self._done.wait(timeout)
         with self._lock:
-            return list(self._names)
+            return list(self._identifiers) if self._matches(ticket, window) else []
 
-    def identifiers(self, timeout=0.3):
-        self._done.wait(timeout)
-        with self._lock:
-            return list(self._identifiers)
-
-    def spell(self, text, timeout=0.5):
-        if not text:
+    def spell(self, text, ticket, window, timeout=0.5):
+        if not text or not self._matches(ticket, window):
             return text
         done = threading.Event()
         box = [text]
-        self._jobs.put(("spell", text, done, box))
-        if done.wait(timeout):
+        self._jobs.put(("spell", text, ticket, window, done, box))
+        if done.wait(timeout) and self._matches(ticket, window):
             return box[0]
         return text
 
@@ -148,13 +150,10 @@ class Context:
         while True:
             job = self._jobs.get()
             if job[0] == "spell":
-                _, text, done, box = job
+                _, text, ticket, window, done, box = job
                 try:
-                    if reader is None:
-                        from .learn import Reader
-                        reader = Reader()
                     with self._lock:
-                        names = list(self._names)
+                        names = list(self._names) if self._matches(ticket, window) else []
                     if names:
                         box[0] = apply_names(names, text, reader.real_word)
                 except Exception as e:
@@ -162,16 +161,20 @@ class Context:
                 finally:
                     done.set()
                 continue
-            _, gen, hwnd, pid = job
+            _, ticket = job
+            gen, hwnd, pid = ticket
             try:
                 if reader is None:
                     from .learn import Reader
                     reader = Reader()
-                box = reader.read(pid) or ""
-                title = win.title_of(hwnd) or ""
-                full = box + ("\n" + title if title else "")
-                found = names_in(full, reader.real_word)
-                idents = identifiers_in(box)
+                found, idents = [], []
+                if pid and self._matches(ticket, hwnd):
+                    box = reader.read(pid) or ""
+                    if self._matches(ticket, hwnd):
+                        title = win.title_of(hwnd) or ""
+                        full = box + ("\n" + title if title else "")
+                        found = names_in(full, reader.real_word)
+                        idents = identifiers_in(box)
                 with self._lock:
                     if gen == self._gen:
                         self._names = found
