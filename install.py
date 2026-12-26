@@ -1,0 +1,80 @@
+"""Run once with:  python install.py
+Copies BolType to a "BolType" folder in your user folder, gives it its own Python packages, and adds Desktop and Start menu shortcuts.
+To remove it: quit BolType, delete that folder and the two shortcuts."""
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
+
+PACKAGES = ["PySide6-Essentials==6.12.1", "sounddevice==0.5.6", "numpy==2.5.5", "onnxruntime==1.32.0"]
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def models():
+    """The small speech models, if they aren't here yet (64 MB from huggingface.co), checked against MANIFEST.json."""
+    with open(os.path.join(HERE, "models", "MANIFEST.json"), encoding="utf-8") as f:
+        known = json.load(f)
+    for code in ("hi", "mr"):
+        os.makedirs(os.path.join(HERE, "models", code), exist_ok=True)
+        for name in ("frontend.onnx", "encoder.onnx", "decoder.onnx", "shruti.json"):
+            path = os.path.join(HERE, "models", code, name)
+            if os.path.exists(path):
+                continue
+            print("Downloading", code, name)
+            with urllib.request.urlopen(f"https://huggingface.co/udgamlabs/Shruti-ONNX/resolve/main/{code}/onnx/{name}", timeout=60) as r:
+                data = r.read()
+            if hashlib.sha256(data).hexdigest() != known[f"{code}/onnx/{name}"]["sha256"]:
+                sys.exit(f"{name} is not the expected file. Nothing was installed; try again later.")
+            with open(path, "wb") as f:
+                f.write(data)
+    os.makedirs(os.path.join(HERE, "models", "voices"), exist_ok=True)
+    for name, url, inside in (("seg.onnx", "speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2", "sherpa-onnx-pyannote-segmentation-3-0/model.onnx"),
+                              ("voice.onnx", "speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx", "")):
+        path = os.path.join(HERE, "models", "voices", name)
+        if os.path.exists(path):
+            continue
+        print("Downloading voices", name)  # 37 MB from github.com
+        with urllib.request.urlopen("https://github.com/k2-fsa/sherpa-onnx/releases/download/" + url, timeout=60) as r:
+            data = r.read()
+        if inside:
+            data = tarfile.open(fileobj=io.BytesIO(data)).extractfile(inside).read()
+        if hashlib.sha256(data).hexdigest() != known[f"voices/{name}"]["sha256"]:
+            sys.exit(f"{name} is not the expected file. Nothing was installed; try again later.")
+        with open(path, "wb") as f:
+            f.write(data)
+
+
+def main(target=os.path.join(os.path.expanduser("~"), "BolType"), shortcuts=True):
+    if os.path.isdir(target) and os.listdir(target) and not os.path.isfile(os.path.join(target, "BolType.py")):
+        sys.exit(f"{target} already holds something else. Rename it first.")
+    models()
+    print("Copying to", target)
+    for name in ("boltype", "models", "tests", "server"):
+        shutil.copytree(os.path.join(HERE, name), os.path.join(target, name), dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+    for name in ("BolType.py", "README.md", "install.py"):
+        shutil.copy2(os.path.join(HERE, name), target)
+    python = os.path.join(target, ".venv", "Scripts", "python.exe")
+    print("Installing its packages (about 100 MB, a few minutes at most)")
+    if not os.path.exists(python):
+        subprocess.check_call([sys.executable, "-m", "venv", os.path.join(target, ".venv")])
+    pip = [python, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--retries", "8"]
+    subprocess.check_call(pip + PACKAGES)
+    subprocess.check_call(pip + ["--no-deps", "shruti-onnx==0.2.0"])
+    subprocess.check_call([python, os.path.join(target, "tests", "test_core.py")])
+    if shortcuts:
+        script = ("$s=New-Object -ComObject WScript.Shell; foreach($d in 'Desktop','Programs'){"
+                  "$l=$s.CreateShortcut([IO.Path]::Combine([Environment]::GetFolderPath($d),'BolType.lnk'));"
+                  "$l.TargetPath=$env:BT_EXE;$l.Arguments='BolType.py';$l.WorkingDirectory=$env:BT_DIR;$l.IconLocation=$env:BT_DIR+'\\BolType.ico';$l.Save()}")
+        env = {**os.environ, "BT_EXE": python.replace("python.exe", "pythonw.exe"), "BT_DIR": target, "QT_QPA_PLATFORM": "offscreen"}
+        subprocess.check_call([python, "-c", "from boltype.app import icon,QApplication; a=QApplication([]); icon().pixmap(64,64).save('BolType.ico')"], cwd=target, env=env)
+        subprocess.check_call(["powershell", "-NoProfile", "-Command", script], env=env)
+        print("Done. Start BolType from the Desktop or the Start menu.")
+
+
+if __name__ == "__main__":
+    main()

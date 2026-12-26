@@ -1,0 +1,1018 @@
+"""BolType's window: a side menu and one page per thing you can do."""
+import datetime
+import os
+import re
+import time
+
+from PySide6.QtCore import QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QPainter
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox,
+                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
+
+from . import drive, meeting, win
+from .core import levels
+
+INK, SOFT, LINE, BLUE = "#14181f", "#5d6779", "#e3e6ee", "#5b63e6"
+DARK = {"#14181f": "#e8eaf0", "#5d6779": "#a2abbd", "#e3e6ee": "#2e3340", "#f7f8fc": "#14161c", "background: white": "background: #1d2028", "#b9bef5": "#4a52b8", "#eceefe": "#22253a", "#d5d8fb": "#363b60",
+        "#cfd5e1": "#3c4252", "#eef0fe": "#2a2e42", "#dfe2fd": "#343955", "#a3abba": "#6d7587", "#f3f4f8": "#1a1d24", "#f1f2f8": "#262a34", "#e8eafe": "#2b2f4d", "#3d45c4": "#b3b8ff", "#f1f2ff": "#292d48",
+        "#cfd3fc": "#454c9c", "#e5e7fd": "#2f3454"}
+look = {"dark": False}  # which of the two is on screen
+
+
+def tone(colour):
+    return QColor(DARK.get(colour, colour) if look["dark"] else colour)
+
+
+def style():
+    return re.sub("|".join(DARK), lambda m: DARK[m[0]], STYLE) if look["dark"] else STYLE
+
+
+STYLE = f"""
+QWidget {{ font: 10pt 'Segoe UI'; color: {INK}; }}
+QWidget#window, QWidget#page, QScrollArea {{ background: #f7f8fc; border: 0; }}
+QWidget#side {{ background: white; border-right: 1px solid {LINE}; }}
+QLabel#brand {{ font: 700 15pt 'Segoe UI'; padding: 6px 10px; }} QLabel#title {{ font: 600 18pt 'Segoe UI'; }}
+QLabel#head {{ font: 600 11pt 'Segoe UI'; }} QLabel#hint {{ color: {SOFT}; }} QLabel#number {{ font: 600 17pt 'Segoe UI'; }}
+QFrame#card {{ background: white; border: 1px solid {LINE}; border-radius: 12px; }} QFrame#card:hover {{ border-color: #b9bef5; }}
+QFrame#card QLabel, QFrame#hero QLabel {{ background: transparent; }}
+QFrame#hero {{ background: #eceefe; border: 1px solid #d5d8fb; border-radius: 14px; }}
+QPushButton {{ background: white; border: 1px solid #cfd5e1; border-radius: 8px; padding: 7px 14px; }} QPushButton:hover {{ background: #eef0fe; border-color: {BLUE}; }}
+QPushButton:pressed {{ background: #dfe2fd; }} QPushButton:disabled {{ color: #a3abba; background: #f3f4f8; border-color: {LINE}; }} QPushButton:focus {{ border-color: {BLUE}; }}
+QPushButton#main {{ background: {BLUE}; color: white; border: 0; font-weight: 600; padding: 10px 20px; }} QPushButton#main:hover {{ background: #4a52d4; }}
+QPushButton#stop {{ background: #d93b32; color: white; border: 0; font-weight: 600; padding: 10px 20px; }} QPushButton#stop:hover {{ background: #bd2f27; }}
+QPushButton#nav {{ background: transparent; border: 0; text-align: left; padding: 9px 12px; font-size: 10.5pt; }} QPushButton#nav:hover {{ background: #f1f2f8; }}
+QPushButton#nav:checked {{ background: #e8eafe; color: #3d45c4; font-weight: 600; }}
+QPushButton#choice {{ text-align: left; padding: 12px 14px; }} QPushButton#choice:checked {{ border: 2px solid {BLUE}; background: #f1f2ff; }}
+QPushButton#seg, QPushButton#chip {{ padding: 5px 12px; border-radius: 14px; font-size: 9.5pt; }} QPushButton#seg:checked {{ background: {BLUE}; color: white; border-color: {BLUE}; }}
+QLabel#key {{ background: #f1f2f8; border: 1px solid #cfd5e1; border-radius: 6px; padding: 3px 9px; font: 600 9pt 'Segoe UI'; }}
+QProgressBar {{ background: #f1f2f8; border: 1px solid #cfd5e1; border-radius: 7px; min-height: 12px; max-height: 12px; }} QProgressBar::chunk {{ background: {BLUE}; border-radius: 6px; }}
+QPushButton#small {{ padding: 4px 10px; font-size: 9pt; }}
+QComboBox, QPlainTextEdit, QLineEdit, QListWidget {{ background: white; border: 1px solid #cfd5e1; border-radius: 8px; padding: 6px; selection-background-color: #cfd3fc; selection-color: {INK}; }}
+QComboBox:focus, QPlainTextEdit:focus, QLineEdit:focus {{ border-color: {BLUE}; }}
+QComboBox::drop-down {{ border: 0; width: 26px; }} QComboBox QAbstractItemView {{ background: white; selection-background-color: #e5e7fd; selection-color: {INK}; }}
+QListWidget::item {{ padding: 8px; border-radius: 6px; }} QListWidget::item:hover {{ background: #f1f2f8; }} QListWidget::item:selected {{ background: #e5e7fd; color: {INK}; }}
+QTabWidget::pane {{ border: 0; }} QTabBar::tab {{ padding: 7px 14px; background: transparent; color: {SOFT}; }} QTabBar::tab:selected {{ color: {INK}; font-weight: 600; border-bottom: 2px solid {BLUE}; }}
+"""
+
+
+def label(text, name="", select=False):
+    x = QLabel(text, objectName=name, wordWrap=True)
+    x.setTextFormat(Qt.PlainText)
+    if "→" in text and len(text) < 60:
+        x.setWordWrap(False)
+    if select:
+        x.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    return x
+
+
+def button(text, do, name="", tip=""):
+    b = QPushButton(text, objectName=name)
+    b.setCursor(Qt.PointingHandCursor)
+    b.clicked.connect(lambda _=False: do())
+    if tip:
+        b.setToolTip(tip)
+    return b
+
+
+def row(*things):
+    r = QHBoxLayout(); r.setSpacing(8)
+    for t in things:
+        r.addStretch() if t is None else r.addLayout(t) if hasattr(t, "addWidget") else r.addWidget(t)
+    return r
+
+
+def card(*things, name="card"):
+    f = QFrame(objectName=name)
+    box = QVBoxLayout(f); box.setContentsMargins(16, 14, 16, 14); box.setSpacing(8)
+    for t in things:
+        box.addLayout(t) if hasattr(t, "addWidget") else box.addWidget(t)
+    return f
+
+
+def empty(box):
+    while box.count():
+        item = box.takeAt(0)
+        if item.widget():
+            item.widget().hide(); item.widget().deleteLater()
+        elif item.layout():
+            empty(item.layout())
+
+
+def copy(text, b=None):
+    QGuiApplication.clipboard().setText(text)
+    if b:
+        old = b.text(); b.setText("Copied"); b.setEnabled(False)
+        QTimer.singleShot(1200, b, lambda: (b.setText(old), b.setEnabled(True)))
+
+
+class Page(QScrollArea):
+    def __init__(self, w, title, about):
+        super().__init__(widgetResizable=True, frameShape=QScrollArea.NoFrame, horizontalScrollBarPolicy=Qt.ScrollBarAlwaysOff)
+        self.w, self.c, self.store = w, w.c, w.c.store
+        inner = QWidget(objectName="page"); self.setWidget(inner)
+        self.box = QVBoxLayout(inner); self.box.setContentsMargins(28, 24, 28, 24); self.box.setSpacing(12)
+        self.title = label(title, "title"); self.box.addWidget(self.title)
+        self.about = label(about, "hint"); self.box.addWidget(self.about)
+
+    def fill(self):
+        """Called when the page is shown and when something changed."""
+
+    def combo(self, options, name):
+        b = QComboBox()
+        for value, text in options.items():
+            b.addItem(text, value)
+        b.setCurrentIndex(list(options).index(self.store[name]) if self.store[name] in options else 0)
+        b.currentIndexChanged.connect(lambda _: self.w.change(name, b.currentData()))
+        b.wheelEvent = lambda e: e.ignore()  # scrolling the page must not change a setting
+        return b
+
+    def check(self, name, text):
+        b = QCheckBox(text); b.setChecked(bool(self.store[name])); b.setCursor(Qt.PointingHandCursor)
+        b.toggled.connect(lambda on: self.w.change(name, on))
+        return b
+
+    def choices(self, options, name):
+        """Big cards, one of which is chosen."""
+        group, r = QButtonGroup(self), QHBoxLayout()
+        for value, text in options.items():
+            b = QPushButton(text, objectName="choice", checkable=True, checked=self.store[name] == value); b.setCursor(Qt.PointingHandCursor)
+            group.addButton(b); r.addWidget(b, 1)
+            b.clicked.connect(lambda _=False, v=value: self.w.change(name, v))
+        return r
+
+
+class Home(Page):
+    SPEAK = {"auto": "Auto", "mr": "Marathi + English", "hi": "Hindi + English", "en": "English"}
+
+    def __init__(self, w):
+        super().__init__(w, "", "")
+        self.talk = button("Start talking", self.start, "main")
+        self.try_ = QPlainTextEdit(placeholderText="Try it here: press the button and speak. Your words appear in this box."); self.try_.setFixedHeight(64)
+        self.speak = {}
+        group = QButtonGroup(self)
+        for mode, text in self.SPEAK.items():
+            b = self.speak[mode] = button(text, lambda m=mode: w.mode.setCurrentIndex(w.mode.findData(m)), "seg", "The language you speak. A fixed one is faster than Auto."); b.setCheckable(True); group.addButton(b)
+        self.box.addWidget(card(row(label("I speak", "head"), *self.speak.values(), None), self.try_, row(self.talk, button("Take meeting notes", lambda: w.go("Meetings")), button("Write a note", self.note), None), name="hero"))
+        self.mic = button("", lambda: w.go("Settings"), "chip", "Choose or test the microphone")
+        self.drive = button("", self.open_drive, "chip", "Everything you say, in your own Google Drive")
+        self.calls = button("", lambda: w.go("Meetings"), "chip", "What happens when a call starts")
+        self.speech = button("", lambda: w.go("Settings"), "chip", "Where your speech becomes text")
+        self.box.addLayout(row(self.mic, self.speech, self.drive, self.calls, None))
+        w.c.drive_changed.connect(lambda _: self.chips())
+        self.numbers = QHBoxLayout(); self.numbers.setSpacing(12); self.box.addLayout(self.numbers)
+        self.find = QLineEdit(placeholderText="Search what you said", clearButtonEnabled=True); self.find.textChanged.connect(lambda _: self.history())
+        self.box.addLayout(row(label("What you said", "head"), self.find))
+        self.list = QVBoxLayout(); self.list.setSpacing(8); self.box.addLayout(self.list); self.box.addStretch()
+        self.limit, self.editing = 25, None
+        w.c.changed.connect(self.state)
+
+    def note(self):
+        self.w.go("Notes"); self.w.pages["Notes"].new()
+
+    def open_drive(self):
+        DriveSetup(self).exec()
+
+    def chips(self):
+        mic = self.store["mic"] or "Windows default"
+        self.mic.setText("\ue720  " + (mic if len(mic) < 24 else mic[:22] + "\u2026"))
+        self.speech.setText("\ue950  " + self.c.speech_place())
+        self.drive.setText("\ue753  Google Drive: " + ("connected" if self.c.drive.connected else "connect"))
+        self.calls.setText("\ue717  Call notes: " + {"start": "automatic", "ask": "remind me"}.get(self.store["auto_meeting"], "off"))
+
+    def to_notes(self, h, b):
+        self.store.notes().insert(0, {"id": str(time.time_ns()), "time": time.strftime("%Y-%m-%d %H:%M"), "text": h["text"]}); self.store.keep_notes()
+        b.setText("Saved"); b.setEnabled(False)
+
+    def start(self):
+        if self.c.phase == "idle":
+            self.try_.setFocus()
+        if self.c.phase in ("idle", "free"):
+            self.c.keys.click()
+
+    def state(self):
+        self.speech.setText("\ue950  " + self.c.speech_place())
+        self.speak[self.store["mode"]].setChecked(True)
+        on = self.c.phase in ("free", "recording")
+        text = "Stop and write it" if on else "Writing…" if self.c.phase == "working" else "Start talking"
+        if self.talk.text() != text:
+            self.talk.setText(text); self.talk.setObjectName("stop" if on else "main"); self.talk.style().unpolish(self.talk); self.talk.style().polish(self.talk)
+
+    def fill(self):
+        key = self.store["key"]
+        self.title.setText(f"Hold {key}. Say it. It's typed.")
+        self.about.setText(f"Works in every app: click where the text should go, hold {key}, speak, let go. Tap {key} twice to keep listening, once to stop. Esc throws it away.")
+        self.state(); self.chips()
+        empty(self.numbers)
+        for n, what in self.store.numbers()[:4]:
+            self.numbers.addWidget(card(label(n, "number"), label(what, "hint")))
+        self.history()
+
+    def history(self):
+        empty(self.list)
+        q, day = self.find.text().lower(), None
+        found = [h for h in self.store.history if q in h["text"].lower()]
+        if not found:
+            self.list.addWidget(label("Nothing found." if q else "Your dictations appear here. They stay on this PC." if self.store["keep_history"] else "History is switched off in Settings.", "hint"))
+        for h in found[:self.limit]:
+            if h["time"][:10] != day:
+                day = h["time"][:10]; self.list.addWidget(label(nice_day(day), "hint"))
+            b = QPushButton("Copy", objectName="small"); b.setCursor(Qt.PointingHandCursor); b.clicked.connect(lambda _=False, b=b, t=h["text"]: copy(t, b))
+            tools = [label(h["time"][11:], "hint"), None]
+            if h.get("raw"):
+                r = QPushButton("Copy my exact words", objectName="small"); r.setCursor(Qt.PointingHandCursor); r.clicked.connect(lambda _=False, b=r, t=h["raw"]: copy(t, b)); tools.append(r)
+            n = QPushButton("To notes", objectName="small"); n.setCursor(Qt.PointingHandCursor); n.clicked.connect(lambda _=False, b=n, h=h: self.to_notes(h, b)); tools.append(n)
+            tools += [button("Correct", lambda h=h: self.correct(h), "small", "Fix a word here and BolType learns it"), b, button("Delete", lambda h=h: (self.store.drop(h), self.history()), "small")]
+            if self.editing is h:
+                box = QPlainTextEdit(h["text"]); box.setFixedHeight(96); self.list.addWidget(card(box, row(None, button("Cancel", lambda: self.correct(None), "small"), button("Save", lambda h=h, box=box: self.corrected(h, box), "main"))))
+                QTimer.singleShot(0, box, box.setFocus)
+                continue
+            self.list.addWidget(card(label(h["text"], select=True), row(*tools)))
+        if len(found) > self.limit:
+            self.list.addWidget(button("Show more", self.more))
+
+    def correct(self, h):
+        self.editing = h; self.history()
+
+    def corrected(self, h, box):
+        self.editing, text = None, box.toPlainText().strip()
+        if text:
+            self.c.fix_entry(h, text)
+        self.history()
+
+    def more(self):
+        self.limit += 50; self.history()
+
+
+def nice_day(text):
+    day, today = datetime.date.fromisoformat(text), datetime.date.today()
+    return {0: "Today", 1: "Yesterday"}.get((today - day).days, f"{day:%A, %d %B %Y}")
+
+
+class DriveSetup(QDialog):
+    """Connects Google Drive. The user signs in at Google, in their own browser."""
+    STEPS = (("Make a project. Name it BolType and press Create.", "https://console.cloud.google.com/projectcreate"),
+             ("Switch on the Google Drive API: press Enable.", "https://console.cloud.google.com/apis/library/drive.googleapis.com"),
+             ("Press Get started. App name: BolType, your email, Audience: External.", "https://console.cloud.google.com/auth/overview"),
+             ("Press Publish app. Otherwise Google signs you out every 7 days.", "https://console.cloud.google.com/auth/audience"),
+             ("Press Create client, choose Desktop app, then Create and Download JSON.", "https://console.cloud.google.com/auth/clients"))
+
+    def __init__(self, page):
+        super().__init__(page.window(), objectName="page")
+        self.setWindowTitle("Google Drive"); self.setMinimumWidth(620)
+        self.c, self.stopped, self.offered = page.c, False, []
+        box = QVBoxLayout(self); box.setContentsMargins(24, 20, 24, 20); box.setSpacing(10)
+        self.head, self.note = label("", "title"), label("", "hint")
+        box.addWidget(self.head); box.addWidget(self.note)
+        self.one, self.two = label("1.  Install Google's Drive app", "head"), label("2.  Open it and sign in with your Google account", "head")
+        self.get, self.app = button("Get it from Google", lambda: QDesktopServices.openUrl(QUrl("https://www.google.com/drive/download/")), "main"), button("Open Google Drive", self.open_app, "main")
+        self.accounts = QVBoxLayout()
+        three = label("3.  Nothing more. BolType sees your Drive, makes the folder \"BolType notes\" and connects.", "head")
+        first, second = row(self.one, self.get), row(self.two, self.app); first.setStretch(0, 1); second.setStretch(0, 1)
+        self.easy = card(first, second, three, self.accounts, name="hero"); box.addWidget(self.easy)
+        lines = [row(label(f"{i}.  {text}"), button("Open", lambda u=url: QDesktopServices.openUrl(QUrl(u)), "small")) for i, (text, url) in enumerate(self.STEPS, 1)]
+        for r in lines:
+            r.setStretch(0, 1)
+        self.go = button("6.  Choose the file and sign in", self.sign_in)
+        self.steps = card(label("Without Google's app. This is the long way.", "hint"), *lines, row(self.go, None)); box.addWidget(self.steps); self.steps.hide()
+        self.other = row(button("My Drive is in another folder", self.choose, "small"), button("Without Google's app (harder)", self.long_way, "small"), None)
+        self.others = QWidget(); self.others.setLayout(self.other); self.other.setContentsMargins(0, 0, 0, 0); box.addWidget(self.others)
+        self.look_in = button("Open the folder", self.show_folder, "main"); self.off = button("Disconnect", self.disconnect); self.on = button("Close", self.close)
+        box.addLayout(row(self.look_in, self.off, None, self.on))
+        page.c.drive_changed.connect(self.done_)
+        self.finished.connect(self.gone)
+        self.state()
+        self.watch = QTimer(self, interval=2000, timeout=self.look); self.watch.start(); QTimer.singleShot(300, self, self.look)
+
+    def gone(self, _=0):
+        self.stopped = True; self.watch.stop(); self.c.drive_changed.disconnect(self.done_)
+
+    def state(self, problem=""):
+        on, folder = self.c.drive.connected, self.c.drive.folder
+        self.head.setText("Google Drive is connected" if on else "Connect Google Drive")
+        self.note.setText(problem or ("Everything goes to the folder \"BolType notes\" in your Drive: your dictations, one document per day, your notes and your meetings." if on else
+                                      "You do this once. BolType only writes into its own folder."))
+        installed = bool(drive.drive_app())
+        self.one.setText("1.  Google's Drive app is installed  \u2713" if installed else "1.  Install Google's Drive app"); self.get.setVisible(not installed); self.app.setVisible(installed)
+        self.easy.setVisible(not on); self.others.setVisible(not on); self.steps.setVisible(not on and self.steps.isVisible())
+        self.off.setVisible(on); self.look_in.setVisible(on); self.go.setEnabled(True)
+        QTimer.singleShot(0, self, self.adjustSize)
+
+    def look(self):
+        """Has the Drive app appeared? Then connect at once; with more than one account the user picks."""
+        if self.c.drive.connected or self.stopped:
+            return
+        found = drive.places()
+        if len(found) == 1:
+            return self.c.use_drive_app(found[0])
+        if self.get.isVisible() and drive.drive_app():
+            self.state()
+        if found != self.offered:
+            self.offered = found; empty(self.accounts)
+            for p in found:
+                self.accounts.addWidget(button(f"Use {p}", lambda p=p: self.c.use_drive_app(p)))
+
+    def open_app(self):
+        try:
+            os.startfile(drive.drive_app())
+            self.note.setText("Google Drive is opening. Sign in there; this window notices by itself.")
+        except OSError:
+            self.note.setText("Google Drive didn't open. Start it from the Start menu.")
+
+    def choose(self):
+        path = QFileDialog.getExistingDirectory(self, "Your Google Drive folder")
+        if path:
+            self.c.use_drive_app(os.path.normpath(path))
+
+    def long_way(self):
+        self.steps.setVisible(not self.steps.isVisible()); QTimer.singleShot(0, self, self.adjustSize)
+
+    def show_folder(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self.c.drive.folder) if self.c.drive.folder else QUrl("https://drive.google.com/drive/search?q=BolType%20notes"))
+
+    def sign_in(self):
+        path = QFileDialog.getOpenFileName(self, "The JSON file from Google", os.path.join(os.path.expanduser("~"), "Downloads"), "JSON (*.json)")[0]
+        if path:
+            self.go.setEnabled(False)
+            self.note.setText("Sign in at Google in your browser and allow access. If Google says the app isn't verified, that is your own BolType: choose Advanced, then Go to BolType.")
+            self.c.connect_drive(path, lambda: self.stopped)
+
+    def done_(self, problem):
+        self.state(problem)
+
+    def disconnect(self):
+        self.watch.stop()  # or it would connect again at once
+        self.off.setEnabled(False); self.c.drive.disconnect(); self.off.setEnabled(True)
+        self.c.store["drive"] = False; self.c.drive_changed.emit(""); self.close()
+
+
+class Meetings(Page):
+    def __init__(self, w):
+        super().__init__(w, "Meetings", "Writes down a call, lecture or talk, then makes a summary and a to-do list. Only text is saved, never the sound. Tell the others that you take notes.")
+        self.shown, self.filling = None, False
+        self.go = button("Start taking notes", self.toggle, "main")
+        self.pc = self.check("meeting_pc", "Also write down what the PC plays (the others in a call, a video)")
+        self.status = label("", "hint")
+        self.where = label("", "hint")
+        extra = [self.check("telegram", "Send the notes to my Telegram when they are ready")] if w.c.engine.telegram else []
+        self.to_drive = self.check("drive", "Save the notes in my Google Drive when they are ready")
+        self.all_drive = self.check("drive_all", "Also save everything I dictate and my Notes page there, one document per day")
+        self.setup = button("Connect Google Drive", self.drive)
+        self.knows = self.check("learn_voice", "")
+        self.knows.toggled.connect(lambda _: self.voice_state())
+        self.no_voice = button("Delete my voice", self.forget_voice, "small", "Deletes what was learned and switches this off")
+        extra.insert(0, row(self.knows, self.no_voice, None))
+        extra.insert(0, row(label("When a call starts (Google Meet, Zoom, Teams and others):"), self.combo({"start": "Take notes by itself", "ask": "Remind me", "off": "Do nothing"}, "auto_meeting"), None))
+        extra.append(row(label("Write summaries in"), self.combo(meeting.LANGUAGES, "summary_language"), label("\"Summarise again\" uses it for older meetings too.", "hint"), None))
+        self.more = button("Options  \ue70d", self.options); self.more.setFont(QFont(["Segoe UI", "Segoe MDL2 Assets"], 10))
+        self.box.addWidget(card(row(self.go, self.setup, None, self.more), self.status, name="hero"))
+        self.extra = card(self.pc, *extra, self.to_drive, self.all_drive, row(self.where, button("Choose folder", self.folder, "small"), button("No folder", lambda: self.folder(""), "small")))
+        self.extra.layout().itemAt(self.extra.layout().count() - 1).layout().setStretch(0, 1)
+        self.box.addWidget(self.extra); self.extra.hide()
+        self.folder(self.store["copy_to"]); self.drive_state(); w.c.drive_changed.connect(lambda _: self.drive_state())
+        self.list = QListWidget(wordWrap=True); self.list.setFixedWidth(180); self.list.currentRowChanged.connect(self.pick)
+        self.find = QLineEdit(placeholderText="Search in all meetings", clearButtonEnabled=True); self.find.textChanged.connect(lambda _: self.fill())
+        self.inside = QComboBox(); self.inside.setMinimumWidth(180); self.inside.currentIndexChanged.connect(lambda _: self.fill())
+        self.top = QWidget(); line = row(self.inside, self.find); line.setContentsMargins(0, 0, 0, 0); line.setStretch(1, 1); self.top.setLayout(line); self.box.addWidget(self.top)
+        self.name = QLineEdit(placeholderText="Title")
+        self.summary, self.notes, self.text = QPlainTextEdit(), QPlainTextEdit(placeholderText="Type your own notes here, also during the meeting. The summary uses them."), QPlainTextEdit(readOnly=True)
+        self.tabs = QTabWidget()
+        for page, name in ((self.summary, "Summary"), (self.notes, "My notes"), (self.text, "Transcript")):
+            page.setMinimumHeight(190); self.tabs.addTab(page, name)
+        self.copy = QPushButton("Copy all", objectName="small"); self.copy.clicked.connect(lambda: self.shown and copy(meeting.markdown(self.shown), self.copy))
+        self.again = button("Summarise again", self.redo, "small")
+        self.tools = [self.copy, button("Save as file", self.export, "small"), self.again, button("Delete", self.delete, "small")]
+        if w.c.engine.telegram:
+            self.tools.append(button("Send to Telegram", lambda: self.shown and self.c.telegram(self.shown), "small", "To your own chat with your bot"))
+        self.tools.append(button("Save to Drive", lambda: self.shown and (self.c.to_drive(self.shown) if self.c.drive.connected else self.drive()), "small", "As a document in your Google Drive"))
+        self.people = QHBoxLayout(); self.people.setSpacing(6); self.known = None
+        self.question = QLineEdit(placeholderText="Ask about this meeting, for example: what do I have to do?"); self.question.returnPressed.connect(self.ask)
+        self.askb = button("Ask", self.ask); self.reply = label("", select=True); self.reply.hide()
+        right = QVBoxLayout(); right.setSpacing(8)
+        right.addLayout(row(self.name, button("Folder", self.file, "", "Put this meeting into a folder"))); right.addLayout(self.people); right.addWidget(self.tabs, 1); right.addLayout(row(*self.tools, None)); right.addLayout(row(self.question, self.askb)); right.addWidget(self.reply)
+        self.right = QWidget(); self.right.setLayout(right); right.setContentsMargins(0, 0, 0, 0)
+        self.none = label("Your meetings appear here.", "hint")
+        r = row(self.list, self.right, self.none); self.box.addLayout(r, 1)
+        self.saver = QTimer(self, singleShot=True, interval=700, timeout=self.save)
+        for x in (self.name, self.summary, self.notes):
+            x.textChanged.connect(lambda *_: None if self.filling else self.edited())
+        w.c.meeting_changed.connect(lambda: self.fill() if self.isVisible() else None)
+        w.c.answered.connect(self.answered)
+        self.clock = QTimer(self, interval=1000, timeout=self.state); self.clock.start()
+
+    def options(self):
+        on = not self.extra.isVisible()
+        self.extra.setVisible(on); self.more.setText("Options  " + ("\ue70e" if on else "\ue70d"))
+
+    def who(self):
+        """A button for everybody who spoke; press it to give them their name."""
+        d = self.shown
+        done = d and not (self.c.meeting and self.c.meeting.data is d and self.c.meeting.state != "done")
+        now = (d["id"], *meeting.speakers(d)) if done and d["lines"] else ()
+        if now == self.known:
+            return
+        self.known = now
+        empty(self.people)
+        if now:
+            self.people.addWidget(label("Who spoke:", "hint"))
+            for p in now[1:9]:
+                self.people.addWidget(button(p, lambda p=p: self.call(p), "small", "Press to give this person a name"))
+            self.people.addStretch()
+
+    def call(self, old):
+        said = next(l["text"] for l in self.shown["lines"] if l["who"] == old)
+        new, ok = QInputDialog.getText(self, "Who is this?", f"{old} said: \"{said[:90]}{'…' if len(said) > 90 else ''}\"\n\nName:", text="" if old.startswith(("Speaker ", "Others")) else old)
+        if ok and meeting.rename(self.shown, old, new):
+            self.c.save_meeting(self.shown); self.fill()
+
+    def drive(self):
+        DriveSetup(self).exec()
+
+    def drive_state(self):
+        on = self.c.drive.connected
+        self.to_drive.setVisible(on); self.all_drive.setVisible(on); self.setup.setText("Google Drive settings" if on else "Connect Google Drive")
+        self.all_drive.blockSignals(True); self.all_drive.setChecked(bool(self.store["drive_all"])); self.all_drive.blockSignals(False)
+        self.to_drive.blockSignals(True); self.to_drive.setChecked(bool(self.store["drive"])); self.to_drive.blockSignals(False)
+
+    def folder(self, path=None):
+        """Where a copy of every finished meeting goes."""
+        if path is None:
+            path = QFileDialog.getExistingDirectory(self, "Save a copy of every meeting in", self.store["copy_to"])
+            if not path:
+                return
+        if path != self.store["copy_to"]:
+            self.w.change("copy_to", path)
+        self.where.setText(f"A copy of every finished meeting goes to {path}" if path else "No extra copy in a folder.")
+
+    def toggle(self):
+        if self.c.meeting and self.c.meeting.state == "listening":
+            self.c.stop_meeting()
+        else:
+            if self.c.start_meeting():
+                self.find.clear(); self.inside.setCurrentIndex(0)
+                self.shown = self.c.meeting.data; self.tabs.setCurrentIndex(2)
+        self.fill()
+
+    def state(self):
+        m = self.c.meeting
+        on = bool(m and m.state == "listening")
+        busy = {"finishing": "Writing down the last words…", "summing up": "Writing the summary. A long meeting takes a few minutes; you can go on working."}
+        self.go.setText("Stop and summarise" if on else "Start taking notes")
+        if self.go.objectName() != ("stop" if on else "main"):
+            self.go.setObjectName("stop" if on else "main"); self.go.style().unpolish(self.go); self.go.style().polish(self.go)
+        self.pc.setEnabled(not on)
+        if m and on:
+            sides = ["your microphone"] + (["the PC's sound"] if m.loop else [])
+            text = f"Listening to {' and '.join(sides)}: {meeting.clock(time.time() - m.began)}. You can close this window and use other apps." + (f"  ({m.problem})" if m.problem else "")
+        elif m and m.state in busy:
+            text = busy[m.state]
+        elif m and m.problem:
+            text = f"Something went wrong ({m.problem}). What was written down is saved."
+        else:
+            text = {"start": "Starts by itself when a call starts.", "ask": "Reminds you when a call starts."}.get(self.store["auto_meeting"], "Press the button when a call starts.") + " Ctrl+Alt+N starts and stops it in any app." + ("" if self.c.engine.editor else " Summaries need your server.")
+        if self.status.text() != text:
+            self.status.setText(text)
+
+    def forget_voice(self):
+        self.c.forget_voice()
+        self.voice_state()
+
+    def voice_state(self):
+        v, on = self.c.my_voice, bool(self.store["learn_voice"])
+        self.knows.blockSignals(True); self.knows.setChecked(on); self.knows.blockSignals(False)
+        state = "" if not on else ": learned" if v.centre is not None else f": {min(v.heard, 4)} of 5 dictations so far"
+        self.knows.setText("Know my voice, learned from my dictations and kept only on this PC" + state)
+        self.no_voice.setVisible(on or v.heard > 0)
+
+    def fill(self):
+        self.state()
+        self.voice_state()
+        every, m = self.c.meetings(), self.c.meeting
+        names = meeting.folders(every)
+        if [self.inside.itemData(i) for i in range(self.inside.count())] != ["", *names]:
+            now = self.inside.currentData() or ""
+            self.inside.blockSignals(True); self.inside.clear(); self.inside.addItem("All meetings", "")
+            for n in names:
+                self.inside.addItem(n, n)
+            self.inside.setCurrentIndex(max(0, self.inside.findData(now))); self.inside.blockSignals(False)
+        self.top.setVisible(bool(every)); self.inside.setVisible(bool(names))
+        all_ = self.listed()
+        if not any(d is self.shown for d in all_):
+            self.save_now()
+            self.shown = all_[0] if all_ else None
+        rows = [f"{d['title']}\n{nice_day(d['started'][:10])}, {d['started'][11:]} · {max(1, d['seconds'] // 60)} min" + (f"\n{d['folder']}" if d.get("folder") and not self.inside.currentData() else "") for d in all_]
+        if rows != [self.list.item(i).text() for i in range(self.list.count())]:
+            self.list.blockSignals(True); self.list.clear(); self.list.addItems(rows); self.list.blockSignals(False)
+        self.list.blockSignals(True); self.list.setCurrentRow(all_.index(self.shown) if self.shown else -1); self.list.blockSignals(False)
+        self.list.setVisible(bool(all_)); self.right.setVisible(bool(all_)); self.none.setVisible(not all_); self.none.setText("Nothing found." if every else "Your meetings appear here.")
+        d = self.shown
+        if not d:
+            return
+        self.filling = True
+        for box, text in ((self.summary, d["summary"]), (self.notes, d["notes"]), (self.text, meeting.transcript(d))):
+            if box.toPlainText() != text and not (box.hasFocus() and box is not self.text and self.saver.isActive()):
+                bar = box.verticalScrollBar(); end = bar.value() >= bar.maximum() - 2; at = bar.value()
+                box.setPlainText(text); bar.setValue(bar.maximum() if end and box is self.text else at)
+        if self.name.text() != d["title"] and not self.saver.isActive():
+            self.name.setText(d["title"])
+        self.filling = False
+        self.who()
+        running = bool(m and m.data is d and m.state != "done")
+        self.summary.setPlaceholderText("The summary appears here after the meeting." if running else "No summary: too little was said, or your server wasn't reachable. Try \"Summarise again\".")
+        for b in (self.again, self.tools[3], self.askb):
+            b.setEnabled(not running and not self.c.thinking)
+        self.again.setEnabled(self.again.isEnabled() and bool(self.c.engine.editor)); self.askb.setEnabled(self.askb.isEnabled() and bool(self.c.engine.editor))
+
+    def listed(self):
+        return meeting.search(self.c.meetings(), self.find.text(), self.inside.currentData() or "")
+
+    def file(self):
+        """Into a folder that is there, a new one, or out of it with an empty name."""
+        d = self.shown
+        if not d:
+            return
+        names = meeting.folders(self.c.meetings())
+        name, ok = QInputDialog.getItem(self, "Folder", "Choose a folder or type a new name. Empty: no folder.", ["", *names], names.index(d["folder"]) + 1 if d.get("folder") in names else 0, True)
+        if ok:
+            name = " ".join(name.split())[:40]
+            d["folder"] = next((n for n in names if n.lower() == name.lower()), name)
+            self.c.save_meeting(d); self.fill()
+
+    def pick(self, i):
+        self.save_now()
+        all_ = self.listed()
+        if 0 <= i < len(all_):
+            self.shown = all_[i]; self.reply.hide(); self.tabs.setCurrentIndex(0 if self.shown["summary"] else 2); self.fill()
+
+    def edited(self):
+        d = self.shown
+        if d:
+            d["title"], d["summary"], d["notes"] = self.name.text().strip() or d["title"], self.summary.toPlainText(), self.notes.toPlainText()
+            self.saver.start()
+
+    def save_now(self):
+        if self.saver.isActive():
+            self.saver.stop(); self.save()
+
+    def save(self):
+        if self.shown in self.c.meetings():
+            self.c.save_meeting(self.shown)
+
+    def redo(self):
+        self.reply.setText("Writing the summary…"); self.reply.show(); self.c.think(self.shown); self.fill()
+
+    def ask(self):
+        q = self.question.text().strip()
+        if q and self.shown and self.askb.isEnabled():
+            self.reply.setText("Reading the meeting…"); self.reply.show(); self.c.think(self.shown, q); self.fill()
+
+    def answered(self, d, text):
+        if d is self.shown:
+            self.reply.setText(text); self.reply.setVisible(bool(text))
+        self.fill()
+
+    def export(self):
+        d = self.shown
+        if d:
+            path, _ = QFileDialog.getSaveFileName(self, "Save meeting", "".join(x for x in d["title"] if x.isalnum() or x in " -_").strip() + ".md", "Text (*.md *.txt)")
+            if path:
+                try:
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(meeting.markdown(d))
+                except OSError as e:
+                    QMessageBox.warning(self, "BolType", f"Couldn't save it there: {e.strerror}")
+
+    def delete(self):
+        d = self.shown
+        if d and QMessageBox.question(self, "Delete this meeting?", f"\"{d['title']}\" with its transcript and notes is deleted for good.") == QMessageBox.Yes:
+            self.saver.stop(); self.c.delete_meeting(d); self.shown = None; self.fill()
+
+
+class Notes(Page):
+    def __init__(self, w):
+        super().__init__(w, "Notes", "Click into a note and dictate or type. It is saved as you go; the first line is its title.")
+        self.shown, self.filling = None, False
+        self.find = QLineEdit(placeholderText="Search your notes", clearButtonEnabled=True); self.find.textChanged.connect(lambda _: self.fill())
+        self.box.addLayout(row(button("New note", self.new, "main"), self.find))
+        self.list = QListWidget(wordWrap=True); self.list.setFixedWidth(200); self.list.currentRowChanged.connect(self.pick)
+        self.text = QPlainTextEdit(placeholderText="Dictate or type here."); self.text.setMinimumHeight(300); self.text.setFont(QFont("Segoe UI", 11))
+        self.saver = QTimer(self, singleShot=True, interval=600, timeout=self.save)
+        self.text.textChanged.connect(lambda: None if self.filling else self.edited())
+        self.box.addLayout(row(self.list, self.text), 1)
+        b = QPushButton("Copy"); b.setCursor(Qt.PointingHandCursor); b.clicked.connect(lambda: copy(self.text.toPlainText(), b))
+        self.bin = button("Delete", self.delete)
+        self.box.addLayout(row(button("Dictate", self.talk), b, *([button("Send to Telegram", lambda: self.text.toPlainText().strip() and self.c.telegram(text=self.text.toPlainText()))] if w.c.engine.telegram else []), button("Save to Drive", self.drive), self.bin, None))
+
+    def found(self):
+        q = self.find.text().lower()
+        return [n for n in self.store.notes() if q in n["text"].lower()]
+
+    @staticmethod
+    def name(n):
+        return (n["text"].strip().split("\n")[0][:60] or "New note") + f"\n{nice_day(n['time'][:10])}, {n['time'][11:]}"
+
+    def fill(self):
+        notes = self.found()
+        if not any(n is self.shown for n in notes):
+            self.save_now(); self.shown = notes[0] if notes else None
+        self.list.blockSignals(True); self.list.clear(); self.list.addItems([self.name(n) for n in notes])
+        self.list.setCurrentRow(next((i for i, n in enumerate(notes) if n is self.shown), -1)); self.list.blockSignals(False)
+        self.list.setVisible(bool(self.store.notes())); self.bin.setEnabled(bool(self.shown))
+        text = self.shown["text"] if self.shown else ""
+        if self.text.toPlainText() != text:
+            self.filling = True; self.text.setPlainText(text); self.filling = False
+
+    def pick(self, i):
+        notes = self.found()
+        if 0 <= i < len(notes):
+            self.save_now(); self.shown = notes[i]; self.fill()
+
+    def new(self):
+        self.save_now()
+        empty_ = next((n for n in self.store.notes() if not n["text"].strip()), None)
+        if not empty_:
+            empty_ = {"id": str(time.time_ns()), "time": time.strftime("%Y-%m-%d %H:%M"), "text": ""}; self.store.notes().insert(0, empty_)
+        self.shown = empty_; self.find.clear(); self.fill(); self.text.setFocus()
+
+    def edited(self):
+        if not self.shown:  # typed into the empty page
+            self.shown = {"id": str(time.time_ns()), "time": "", "text": ""}; self.store.notes().insert(0, self.shown)
+        self.shown["text"], self.shown["time"] = self.text.toPlainText(), time.strftime("%Y-%m-%d %H:%M")
+        self.saver.start()
+
+    def save(self):
+        self.store.notes().sort(key=lambda n: n["time"], reverse=True); self.store.keep_notes()
+        self.fill()
+
+    def save_now(self):
+        if self.saver.isActive():
+            self.saver.stop(); self.store.keep_notes()
+
+    def delete(self):
+        n = self.shown
+        if n and (not n["text"].strip() or QMessageBox.question(self, "Delete this note?", f"\"{self.name(n).splitlines()[0]}\" is deleted for good.") == QMessageBox.Yes):
+            self.saver.stop(); self.store.notes()[:] = [x for x in self.store.notes() if x is not n]; self.store.keep_notes(); self.shown = None; self.fill()
+
+    def drive(self):
+        if not self.c.drive.connected:
+            DriveSetup(self).exec()
+        elif self.text.toPlainText().strip():
+            self.c.to_drive(text=self.text.toPlainText())
+
+    def talk(self):
+        self.text.setFocus()
+        if self.c.phase in ("idle", "free"):
+            self.c.keys.click()
+
+
+class Pairs(Page):
+    """A list of rows you can add to and delete from."""
+
+    def table(self, title, about, name, fields, add):
+        """fields: placeholder texts; one = plain words, two = pairs."""
+        inputs = [QLineEdit(placeholderText=f) if i == 0 or name != "snippets" else QPlainTextEdit(placeholderText=f) for i, f in enumerate(fields)]
+        rows = QVBoxLayout(); rows.setSpacing(4)
+        text = lambda x: (x.text() if isinstance(x, QLineEdit) else x.toPlainText()).strip()
+
+        def save():
+            got = [text(x) for x in inputs]
+            if all(got):
+                new = got if len(got) > 1 else got[0]
+                old = [x for x in self.store[name] if (x[0] if len(got) > 1 else x).lower() != got[0].lower()]
+                self.store[name] = [new] + old
+                for x in inputs:
+                    x.clear()
+                inputs[0].setFocus(); show()
+
+        def drop(x):
+            self.store[name] = [y for y in self.store[name] if y != x]; show()
+
+        def change(x):
+            for box, value in zip(inputs, x if len(inputs) > 1 else [x]):
+                box.setText(value) if isinstance(box, QLineEdit) else box.setPlainText(value)
+            inputs[0].setFocus()
+
+        def show():
+            empty(rows)
+            for x in self.store[name]:
+                line = x if len(inputs) == 1 else f"{x[0]}   →   {x[1] if len(x[1]) < 160 else x[1][:160] + '…'}"
+                rows.addLayout(row(label(line), None, button("Edit", lambda x=x: change(x), "small"), button("Delete", lambda x=x: drop(x), "small")))
+            if not self.store[name]:
+                rows.addWidget(label("Nothing here yet.", "hint"))
+        inputs[0].returnPressed.connect(lambda: save() if len(inputs) == 1 else inputs[1].setFocus())
+        if len(inputs) > 1 and isinstance(inputs[1], QLineEdit):
+            inputs[1].returnPressed.connect(save)
+        b = button(add, save, "main")
+        if name == "snippets":
+            inputs[1].setFixedHeight(90)
+            self.box.addWidget(card(label(title, "head"), label(about, "hint"), *inputs, row(b, None), rows))
+        else:
+            self.box.addWidget(card(label(title, "head"), label(about, "hint"), row(*inputs, b), rows))
+        show()
+        self.shows = getattr(self, "shows", []) + [show]
+
+
+class Dictionary(Pairs):
+    def __init__(self, w):
+        super().__init__(w, "Dictionary", "Teach BolType your names and words.")
+        self.lessons = QVBoxLayout(); self.lessons.setSpacing(4)
+        self.box.addWidget(card(label("Learned from you", "head"), self.check("learn", "Learn when I fix a word right after dictating"),
+                                label("BolType looks at the text box it typed into for up to 90 seconds, on this PC only and never in password boxes.", "hint"), self.lessons))
+        self.table("Names and special words", "Spelled your way. Words that sound the same are replaced.", "dictionary", ["Kubernetes"], "Add")
+        self.table("Corrections", "For a word it keeps getting wrong.", "corrections", ["What it hears", "What to write"], "Add")
+        self.table("Words to leave out", "Words you say while thinking. They are always left out, so don't add words you also need.", "leave_out", ["yaani"], "Add")
+        self.box.addStretch(); self.fill()
+        w.c.lesson.connect(self.fill)
+
+    def fill(self):
+        s = self.store
+        empty(self.lessons)
+        do = lambda f, *a: lambda: (f(*a), self.fill())
+        for heard, written, n in s["noticed"][:12]:
+            self.lessons.addLayout(row(label(f"{heard}   →   {written}"), None, label("Always?", "hint"), button("Yes, always", do(s.accept, heard, written), "small"), button("No", do(s.unlearn, [heard, written]), "small")))
+        for pair in s["learned"][:30]:
+            self.lessons.addLayout(row(label(f"{pair[0]}   →   {pair[1]}"), None, button("Undo", do(s.unlearn, pair), "small")))
+        if not s["noticed"] and not s["learned"]:
+            self.lessons.addWidget(label("Nothing yet. Fix a wrong word in the text, or press Correct on the Home page.", "hint"))
+        for show in self.shows:
+            show()
+
+
+class Snippets(Pairs):
+    def __init__(self, w):
+        super().__init__(w, "Snippets", "Say a short phrase and a whole text is typed: your address, a greeting, a link.")
+        self.table("Your snippets", "Choose a phrase you wouldn't say by accident.", "snippets", ["You say: my address", "It types: the whole text, also with several lines"], "Add snippet")
+        self.box.addStretch()
+
+
+class Style_(Page):
+    def __init__(self, w):
+        super().__init__(w, "Style", "How your words look when they are typed.")
+        self.box.addWidget(card(label("Hindi and Marathi letters", "head"), self.choices({False: "मला report पाठव\nDevanagari + English", True: "mala report pathav\nEnglish letters"}, "roman")))
+        looks = {"": "As spoken\nI can't come today.", "formal": "Formal\nI cannot come today.", "light": "Casual\nI can't come today", "small": "Very casual\ni can't come today"}
+        for kind, title, about in (("email", "In email", "Outlook, Gmail, Thunderbird, Yahoo Mail"), ("chat", "In chats", "WhatsApp, Telegram, Instagram, Discord, Messenger"),
+                                   ("work", "At work", "Teams, Slack, Word, PowerPoint, Google Docs, LinkedIn, Notion"), ("other", "Everywhere else", "")):
+            group, r = QButtonGroup(self), QHBoxLayout()
+            for value, text in looks.items():
+                x = QPushButton(text, objectName="choice", checkable=True, checked=self.store["styles"][kind] == value); x.setCursor(Qt.PointingHandCursor)
+                group.addButton(x); r.addWidget(x, 1)
+                x.clicked.connect(lambda _=False, k=kind, v=value: w.change("styles", {**self.store["styles"], k: v}))
+            self.box.addWidget(card(row(label(title, "head"), None), *([label(about, "hint")] if about else []), r))
+        self.box.addWidget(label("Formal and casual change English wording only; in Hindi and Marathi they change the full stop. AI writing follows them in every language.", "hint"))
+        self.apps = QVBoxLayout(); self.apps.setSpacing(6)
+        self.box.addWidget(card(label("Your apps", "head"), label("Apps you dictated into since BolType started. Choose what kind each one is.", "hint"), self.apps))
+        checks = [self.check("clean", 'Leave out "uh", "um", "अं" and stuttered words; "2, actually 3" writes 3')]
+        if w.c.engine.editor or self.store["only_here"]:
+            checks.append(self.check("grammar", "Fix the grammar of English sentences (takes 1 to 4 seconds longer)"))
+        self.box.addWidget(card(label("Clean-up", "head"), *checks, self.check("marks", 'Say "comma", "full stop", "question mark" or "new line" to write them')))
+        self.box.addStretch()
+
+    def fill(self):
+        empty(self.apps)
+        own = self.store["apps"]
+        names = list(dict.fromkeys(self.c.recent + list(own)))
+        for p in names:
+            box = QComboBox(); box.wheelEvent = lambda e: e.ignore()
+            for k, text in (("email", "Email"), ("chat", "Chat"), ("work", "Work"), ("other", "Everywhere else")):
+                box.addItem(text, k)
+            box.setCurrentIndex(win.KINDS.index(win.kind_of(p, "", own)))
+            box.currentIndexChanged.connect(lambda _, p=p, box=box: self.w.change("apps", {**self.store["apps"], p: box.currentData()}))
+            self.apps.addLayout(row(label({"winword.exe": "Word", "powerpnt.exe": "PowerPoint", "olk.exe": "Outlook", "ms-teams.exe": "Teams", "whatsapp.root.exe": "WhatsApp"}.get(p, p.removesuffix(".exe").capitalize())), None, box))
+        if not names:
+            self.apps.addWidget(label("Dictate into an app and it appears here.", "hint"))
+
+
+class Rewrite(Page):
+    def __init__(self, w):
+        super().__init__(w, "AI writing", "")
+        key = self.store["key"]
+        self.try_ = QPlainTextEdit(placeholderText="Try it here: press the button and say, for example, \"write a message to Rahul that I will be ten minutes late\"."); self.try_.setMinimumHeight(110)
+        self.name = QLineEdit(self.store["my_name"], placeholderText="Your name, to sign emails with (optional)"); self.name.editingFinished.connect(lambda: w.change("my_name", self.name.text().strip()))
+        self.talk = button("Say what to write", self.start, "main"); w.c.changed.connect(self.state)
+        self.box.addWidget(card(label("Write something new", "head"), label(f"Click where the text should go, press Ctrl+Alt+W, say what you need, and tap {key}. An email takes about 10 seconds. Say \"email\" to get a subject and greeting; otherwise it writes a short message."
+                                     + ("" if w.c.keys.write or not w.c.keys.ready else " Ctrl+Alt+W is taken by another app: use Ctrl+Alt+X with nothing selected."), "hint"), self.try_, row(self.talk, self.name), name="hero"))
+        self.box.addWidget(card(label("Change selected text by voice", "head"), label(f"Select text, press Ctrl+Alt+X, say what to change, for example \"make this shorter\" or \"मराठीत कर\", and tap {self.store['key']}.", "hint")))
+        self.saver = QTimer(self, singleShot=True, interval=600, timeout=self.save); self.rows = []
+        grid = QGridLayout(); grid.setSpacing(12)
+        self.box.addWidget(label("One-key changes for selected text", "head"))
+        for i, (name, order) in enumerate(self.store["rewrites"]):
+            a, b = QLineEdit(name), QPlainTextEdit(order); b.setFixedHeight(84)
+            for x in (a, b):
+                x.textChanged.connect(lambda *_: self.saver.start())
+            self.rows.append((a, b))
+            key = label(f"Ctrl+Shift+Alt+{i + 1}" if i in w.c.keys.rewrites else f"Ctrl+Shift+Alt+{i + 1} is taken by another app", "hint")
+            grid.addWidget(card(key, a, b), i // 2, i % 2)
+        self.box.addLayout(grid); self.box.addStretch()
+
+    def fill(self):
+        on = bool(self.c.engine.editor)
+        self.about.setText("Works in every app. Read the result before you send it." if on else "Switched off, because BolType uses only this laptop (Settings)." if self.store["only_here"] else "This needs your server.")
+        self.talk.setEnabled(on)
+
+    def start(self):
+        if self.c.phase == "idle":
+            self.try_.setFocus(); self.c.compose()
+        elif self.c.phase == "free":
+            self.c.keys.click()
+
+    def state(self):
+        text = "Stop and write it" if self.c.phase in ("free", "recording") else "Writing…" if self.c.phase == "working" else "Say what to write"
+        if self.talk.text() != text:
+            self.talk.setText(text); self.talk.setObjectName("stop" if text[0] == "S" and "Stop" in text else "main"); self.talk.style().unpolish(self.talk); self.talk.style().polish(self.talk)
+
+    def save(self):
+        self.store["rewrites"] = [[a.text().strip() or "Rewrite", b.toPlainText().strip()] for a, b in self.rows]
+
+
+class Bars(QWidget):
+    """Words per day, the last 14 days."""
+
+    def __init__(self, store):
+        super().__init__()
+        self.store = store; self.setFixedHeight(170); self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def paintEvent(self, _):
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing); p.setFont(QFont("Segoe UI", 8))
+        stats, today = self.store.days(), datetime.date.today()
+        days = [today - datetime.timedelta(13 - i) for i in range(14)]
+        words = [stats.get(str(d), [0, 0])[0] for d in days]
+        step, top = self.width() / 14, max(words + [1])
+        for i, (d, n) in enumerate(zip(days, words)):
+            h = 118 * n / top
+            p.setPen(Qt.NoPen); p.setBrush(tone(BLUE) if n else tone(LINE))
+            p.drawRoundedRect(QRectF(i * step + step * .2, 142 - max(h, 3), step * .6, max(h, 3)), 3, 3)
+            p.setPen(tone(SOFT)); p.drawText(QRectF(i * step, 148, step, 18), Qt.AlignCenter, f"{d.day}")
+            if n:
+                p.setPen(tone(INK)); p.drawText(QRectF(i * step - 6, 142 - h - 18, step + 12, 16), Qt.AlignCenter, f"{n:,}")
+
+
+class Insights(Page):
+    def __init__(self, w):
+        super().__init__(w, "Insights", "Counted on this PC only. Time saved is compared with typing 40 words a minute.")
+        self.grid = QGridLayout(); self.grid.setSpacing(12); self.box.addLayout(self.grid)
+        self.bars = Bars(self.store)
+        self.box.addWidget(card(label("Words per day, last 14 days", "head"), self.bars)); self.box.addStretch()
+
+    def fill(self):
+        empty(self.grid)
+        for i, (n, what) in enumerate(self.store.numbers()):
+            self.grid.addWidget(card(label(n, "number"), label(what, "hint")), i // 3, i % 3)
+        self.bars.update()
+
+
+class Settings(Page):
+    def __init__(self, w, modes, microphones):
+        super().__init__(w, "Settings", "Changes work at once.")
+        c = w.c
+        form = QFormLayout(); form.setVerticalSpacing(10); form.setHorizontalSpacing(18)
+        self.mode = self.combo(modes, "mode"); form.addRow("I speak", self.mode)
+        self.key = self.combo({k: k for k in win.KEYS}, "key"); self.key.currentIndexChanged.connect(lambda _: self.fill()); form.addRow("Dictation key", self.key)
+        self.mic = self.combo({"": "Windows default", **{n: n for n in microphones}}, "mic")
+        self.testb = button("Test", self.test); r = row(self.mic, self.testb); r.setStretch(0, 1); form.addRow("Microphone", r)
+        self.meter = QProgressBar(textVisible=False, maximum=100); self.heard = label("", "hint"); self.meter.hide(); self.heard.hide()
+        self.loud.connect(self.louder, Qt.QueuedConnection)  # comes from the microphone's thread
+        self.trying, self.end = None, QTimer(self, singleShot=True, interval=5000, timeout=self.tested)
+        self.box.addWidget(card(label("Speaking", "head"), label("Pick your language instead of Auto for faster results and fewer mix-ups between Hindi and Marathi.", "hint"), form, self.meter, self.heard,
+                                self.check("say_enter", "Say \"press enter\" at the end to press Enter. In a chat this sends your message at once")))
+        self.place = label("", "hint")
+        if getattr(c.engine, "links", (c.engine.remote,))[0]:
+            self.box.addWidget(card(label("Where speech becomes text", "head"), self.choices({False: "My server, else this laptop\nMost accurate; works offline too", True: "Only this laptop\nNothing goes to the server"}, "only_here"), self.place))
+        else:
+            self.box.addWidget(card(label("Where speech becomes text", "head"), self.place))
+        login = QCheckBox("Start with Windows"); login.setCursor(Qt.PointingHandCursor); login.setChecked(win.starts_with_windows()); login.toggled.connect(win.start_with_windows)
+        self.box.addWidget(card(label("Look", "head"), self.choices({"": "Automatic\nThe same as Windows", "light": "Light\nWhite pages", "dark": "Dark\nEasier on the eyes at night"}, "theme"),
+                                self.check("show_pill", "Keep the pill on screen when it isn't in use (drag it to move it)"), self.check("sounds", "Beep when listening starts and stops")))
+        memory = QFormLayout(); memory.setHorizontalSpacing(18); self.idle = self.combo({1: "after 1 minute", 5: "after 5 minutes", 30: "after 30 minutes", 0: "never"}, "idle_minutes"); memory.addRow("Free up memory", self.idle)
+        self.box.addWidget(card(label("This PC", "head"), login, memory))
+        self.drive_text = label("", "hint"); r = row(self.drive_text, button("Google Drive", lambda: DriveSetup(self).exec()), button("Meetings", lambda: w.go("Meetings"))); r.setStretch(0, 1)
+        self.box.addWidget(card(label("Where your words are saved", "head"), r))
+        w.c.drive_changed.connect(lambda _: self.fill())
+        self.keys = QGridLayout(); self.keys.setHorizontalSpacing(16); self.keys.setVerticalSpacing(8); self.keys.setColumnStretch(1, 1)
+        self.box.addWidget(card(label("Shortcuts", "head"), self.keys))
+        self.keep = QCheckBox("Keep my dictations on this PC"); self.keep.setCursor(Qt.PointingHandCursor); self.keep.setChecked(self.store["keep_history"]); self.keep.toggled.connect(self.keeping)
+        clear = button("Delete all history", self.forget); self.private = label("", "hint")
+        self.box.addWidget(card(label("Privacy", "head"), self.private, self.keep, row(clear, None)))
+        about = (["Built with Indic-Transcribe-Flex from Bodhan AI / AI4Bharat (Indic Open Model License v1.0). Base model: Canary-1B-v2 by NVIDIA (CC-BY-4.0). Grammar, rewriting and summaries: Gemma 4 E2B by Google (Apache License 2.0), run by llama.cpp (MIT License)."] if getattr(c.engine, "links", (c.engine.remote,))[0] else [])
+        self.box.addWidget(card(label("About", "head"), *[label(t, "hint") for t in about + ["Speech models on this PC: Shruti Hindi and Shruti Marathi by Udgam Labs, built on Cactus Whistle (Apache License 2.0). The idea follows SayPill by Universal Everything GmbH (PolyForm Shield License 1.0.0)."]]))
+        self.box.addStretch()
+
+    loud = Signal(float)
+
+    def louder(self, v):
+        if self.trying:
+            self.meter.setValue(int(v * 100))
+
+    def fill(self):
+        key = self.store["key"]
+        server = bool(getattr(self.c.engine, "links", (self.c.engine.remote,))[0]) and not self.store["only_here"]  # the engine itself changes a moment later
+        self.place.setText("Without internet BolType switches to this laptop by itself. Then dictation, notes and voices work, but not AI writing, grammar and summaries." if server else
+                           "Dictation, meeting transcripts and voices work without internet. AI writing, grammar and summaries need your server, so they are off.")
+        self.private.setText("Your voice goes encrypted to your own server, which turns it into text and stores nothing. English text, text you rewrite and meeting transcripts also go there. Without internet, this PC does the speech part. Sound is dropped as soon as it is text."
+                             if server else "Your voice is turned into text on this PC and sent nowhere. Sound is dropped as soon as it is text.")
+        self.drive_text.setText("On this PC, and in the folder \"BolType notes\" in your Google Drive." if self.c.drive.connected else "On this PC. Google Drive isn't connected.")
+        empty(self.keys)
+        for i, (k, what) in enumerate(((f"Hold {key}", "Dictate"), (f"{key} twice", "Hands-free; tap once to stop"), ("Esc", "Throw it away"), ("Ctrl + Alt + N", "Start or stop meeting notes"), ("Ctrl + Alt + W", "Say what you need, and it writes it"),
+                                       ("Ctrl + Alt + X", "Change the selected text by voice"), ("Ctrl + Alt + Z", "Type the last dictation again"), ("Ctrl + Shift + Alt + 1 to 4", "Rewrite the selected text"))):
+            cap = label(k, "key"); cap.setWordWrap(False); self.keys.addWidget(cap, i, 0, Qt.AlignLeft); self.keys.addWidget(label(what), i, 1)
+
+    def test(self):
+        """Listens for five seconds and shows how loud it is. The sound is dropped."""
+        if self.trying:
+            return self.tested()
+        self.meter.show(); self.heard.show()
+        if self.c.session:
+            return self.heard.setText("Finish your dictation first.")
+        try:
+            self.trying = self.c.new_microphone(self.loud.emit)
+        except Exception:
+            self.meter.hide(); return self.heard.setText("This microphone didn't start. Choose another one, or check Windows Settings > Privacy > Microphone.")
+        self.heard.setText("Say something now, as loud as you normally speak\u2026"); self.testb.setText("Stop"); self.end.start()
+
+    def tested(self):
+        r, self.trying = self.trying, None
+        self.end.stop(); self.testb.setText("Test"); self.meter.setValue(0); self.meter.hide()
+        try:
+            db = levels(r.peek())
+        except Exception:  # unplugged meanwhile
+            db = []
+        try:
+            r.stop()
+        except Exception:
+            pass
+        top = float(max(db)) if len(db) else -120.0
+        self.heard.setText("Good. I hear you well." if top > -42 else "I hear you, but quietly. Speak closer to the microphone, or raise its volume in Windows." if top > -60 else "I hear almost nothing. Choose another microphone, or check that it isn't muted.")
+
+    def keeping(self, on):
+        if not on and self.store.history and QMessageBox.question(self, "Stop keeping dictations?", "This also deletes all dictations saved on this PC, for good.") != QMessageBox.Yes:
+            self.keep.blockSignals(True); self.keep.setChecked(True); self.keep.blockSignals(False)
+            return
+        self.w.change("keep_history", on)
+
+    def forget(self):
+        if QMessageBox.question(self, "Delete all history?", "All saved dictations are deleted for good. Meetings and notes stay.") == QMessageBox.Yes:
+            self.store.forget()
+
+
+class Window(QWidget):
+    PAGES = (("Home", "\ue80f"), ("Meetings", "\ue716"), ("Notes", "\ue70b"), ("Dictionary", "\ue82d"), ("Snippets", "\ue77f"), ("Style", "\ue790"), ("AI writing", "\ue945"), ("Insights", "\ue9d9"), ("Settings", "\ue713"))
+
+    def __init__(self, c, modes, microphones):
+        super().__init__(objectName="window")
+        self.c = c
+        self.setWindowTitle("BolType")
+        area = QGuiApplication.primaryScreen().availableGeometry()
+        self.setMinimumSize(760, 480); self.resize(min(1000, area.width() - 40), min(740, area.height() - 60))
+        side = QWidget(objectName="side"); side.setFixedWidth(180); side.setAttribute(Qt.WA_StyledBackground)
+        nav = QVBoxLayout(side); nav.setContentsMargins(10, 16, 10, 14); nav.setSpacing(3); nav.addWidget(label("BolType", "brand"))
+        self.stack, self.buttons, self.group = QStackedWidget(), {}, QButtonGroup(self)
+        made = {"Home": Home, "Meetings": Meetings, "Notes": Notes, "Dictionary": Dictionary, "Snippets": Snippets, "Style": Style_, "AI writing": Rewrite, "Insights": Insights}
+        self.pages = {}
+        for name, glyph in self.PAGES:
+            if name == "Settings":
+                nav.addStretch()
+            b = QPushButton(name, objectName="nav", checkable=True); b.setCursor(Qt.PointingHandCursor); b.setIcon(glyph_icon(glyph)); b.clicked.connect(lambda _=False, n=name: self.go(n))
+            self.group.addButton(b); nav.addWidget(b); self.buttons[name] = b
+            self.pages[name] = page = Settings(self, modes, microphones) if name == "Settings" else made[name](self)
+            self.stack.addWidget(page)
+        self.update_ = button("Update ready.\nPress to restart", c.update_now, "main"); self.update_.hide(); nav.insertWidget(nav.count() - 1, self.update_)
+        c.newer.connect(self.update_.show)
+        root = QHBoxLayout(self); root.setContentsMargins(0, 0, 0, 0); root.setSpacing(0); root.addWidget(side); root.addWidget(self.stack, 1)
+        self.mode = self.pages["Settings"].mode
+        c.finished.connect(lambda *_: self.pages["Home"].fill() if self.isVisible() and self.stack.currentWidget() is self.pages["Home"] and self.pages["Home"].editing is None else None)
+        self.go("Home"); self.scheme()
+        QGuiApplication.styleHints().colorSchemeChanged.connect(lambda _: self.dress())
+
+    def scheme(self):
+        """Light, dark, or whatever Windows uses. Qt then also draws its own parts so: the title bar, menus and questions."""
+        QGuiApplication.styleHints().setColorScheme({"light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}.get(self.c.store["theme"], Qt.ColorScheme.Unknown))
+        self.dress()
+
+    def dress(self):
+        look["dark"] = QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+        self.setStyleSheet(style())
+        for name, glyph in self.PAGES:
+            self.buttons[name].setIcon(glyph_icon(glyph))
+
+    def go(self, name):
+        self.buttons[name].setChecked(True); self.stack.setCurrentWidget(self.pages[name]); self.pages[name].fill()
+
+    def change(self, name, value):
+        self.c.store[name] = value
+        if name == "only_here":
+            self.c.only_here(value); self.pages["Settings"].fill()
+        if name == "theme":
+            self.scheme()
+        if name == "key":
+            self.c.handle("cancel"); self.c.keys.set_key(win.KEYS[value])
+        if name == "keep_history" and not value:
+            self.c.store.forget()
+        self.c.changed.emit()
+
+    def showEvent(self, _):
+        self.stack.currentWidget().fill()
+
+
+def glyph_icon(glyph):
+    from PySide6.QtGui import QIcon, QPixmap
+    pm = QPixmap(40, 40); pm.fill(Qt.transparent)
+    p = QPainter(pm); f = QFont("Segoe MDL2 Assets"); f.setPixelSize(30); p.setFont(f); p.setPen(tone(SOFT)); p.drawText(pm.rect(), Qt.AlignCenter, glyph); p.end()
+    return QIcon(pm)

@@ -1,0 +1,1164 @@
+"""The pill, the tray icon, the settings window, and the dictation flow that connects them."""
+import datetime
+import json
+import os
+import re
+import sys
+import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import sounddevice as sd
+from PySide6.QtCore import QMimeData, QObject, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
+
+from . import calls, meeting, win
+from .myvoice import MyVoice
+from .drive import Drive, Problem, day_page, notes_page, page
+from .core import enter_said, RATE, apply_corrections, cut_point, for_chat, join, tidy, to_roman
+from .engine import Engine
+from .learn import Learner, fixes, judge
+from .window import Window
+
+FOLDER = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "BolType")
+MODES = {"auto": "Auto (Hindi, Marathi, English and mixed)", "hi": "Hindi + English", "mr": "Marathi + English", "en": "English only"}
+DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "roman": False, "marks": True, "show_pill": True, "sounds": False, "idle_minutes": 5,
+            "keep_history": True, "dictionary": [], "corrections": [], "welcomed": False, "theme": "", "startup_set": False, "pill_at": None, "clean": True, "leave_out": [],
+            "styles": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": False, "summary_language": "English",
+            "rewrites": [["Polish", "Improve the wording: clear, correct and natural. Keep the meaning and the language."], ["Shorter", "Make this shorter. Keep every fact."],
+                         ["To English", "Translate to natural English."], ["AI prompt", "Turn this into a clear prompt for an AI assistant: the goal, the details, and what the result should look like."]]}
+LONGEST = 600  # seconds, in case the key gets stuck
+
+
+class Store:
+    def __init__(self, folder=FOLDER):
+        self.folder, self.all_notes = folder, None
+        os.makedirs(folder, exist_ok=True)
+        self.data = {**DEFAULTS, **self._read("settings.json", {})}
+        self.history = self._read("history.json", [])
+        for name, known in (("mode", MODES), ("key", win.KEYS)):
+            if self.data[name] not in known:
+                self.data[name] = DEFAULTS[name]
+
+        if not self.data["quick"]:  # the grammar check adds 1 to 4 s to every English sentence: only for those who ask for it
+            self.data.update(quick=True, grammar=False)
+
+        # formal in email and casual in chats, unless the user chose something else; "chat" is the setting from before there were four
+        self.data["styles"] = {"email": "formal", "chat": self.data.pop("chat", "") or "light", "work": "", "other": "", **self.data["styles"]}
+
+    def add_waiting(self):
+        """Words put in add.json from outside, for example by an update, join the dictionary once. Called by the copy that runs."""
+        new = self._read("add.json", {})
+        for name in ("dictionary", "corrections"):
+            self.data[name] = self.data[name] + [x for x in new.get(name, []) if x not in self.data[name]]
+        if new.get("learn_voice"):  # the user agreed elsewhere
+            self.data["learn_voice"] = True
+        if new:
+            self["dictionary"] = self.data["dictionary"]  # saves everything
+            os.remove(os.path.join(self.folder, "add.json"))
+
+    def _read(self, name, default):
+        try:
+            with open(os.path.join(self.folder, name), encoding="utf-8") as f:
+                got = json.load(f)
+            return got if isinstance(got, type(default)) else default
+        except (OSError, ValueError):
+            return default
+
+    def _write(self, name, value):
+        path = os.path.join(self.folder, name)
+        with open(path + ".new", "w", encoding="utf-8") as f:
+            json.dump(value, f, ensure_ascii=False, indent=1)
+        os.replace(path + ".new", path)
+
+    def __getitem__(self, k):
+        return self.data[k]
+
+    def __setitem__(self, k, v):
+        self.data[k] = v
+        self._write("settings.json", self.data)
+
+    def notes(self):
+        """Every note, the last changed first: {"id", "time", "text"}. notes.json is from before there could be more than one."""
+        if self.all_notes is None:
+            first = self._read("notes.json", "")
+            self.all_notes = self._read("all_notes.json", [{"id": "first", "time": time.strftime("%Y-%m-%d %H:%M"), "text": first}] if first.strip() else [])
+        return self.all_notes
+
+    def keep_notes(self):
+        self._write("all_notes.json", [n for n in self.notes() if n["text"].strip()])
+        self.to_send("notes")
+
+    def to_send(self, what):
+        """what: a day such as 2026-12-25, or "notes". Remembered until it is in Google Drive, also when BolType is closed before that."""
+        if self.data["drive_all"] and what not in self.data["drive_waiting"]:
+            self["drive_waiting"] = self.data["drive_waiting"] + [what]
+
+    def remember(self, text, raw=""):
+        if self["keep_history"]:
+            self.history = ([{"time": time.strftime("%Y-%m-%d %H:%M"), "text": text, **({"raw": raw} if raw and raw != text else {})}] + self.history)[:50000]
+            self._write("history.json", self.history)
+            self.to_send(self.history[0]["time"][:10])
+
+    def count(self, text, seconds):
+        """Only numbers: words and seconds per day."""
+        stats, day = self._read("stats.json", {}), str(datetime.date.today())
+        words, before = stats.get(day, [0, 0])
+        stats[day] = [words + len(text.split()), round(before + seconds, 1)]
+        self._write("stats.json", stats)
+
+    def learn(self, heard, written, real_word):
+        """A fix the user made. -> "learn" (used from now on), "ask" (shown as a suggestion) or "" (nothing new)"""
+        same = lambda a, b: a.lower() == b.lower()
+        if [heard, written] in self["ignored"] or [heard, written] in self["corrections"]:
+            return ""
+        if any(same(a, written) and same(b, heard) for a, b in self["learned"]):  # changed back: the lesson was wrong
+            self.unlearn([written, heard])
+            return ""
+        seen = 1 + sum(n for a, b, n in self["noticed"] if [a, b] == [heard, written])
+        rest = [x for x in self["noticed"] if x[:2] != [heard, written]]
+        if judge(heard, written, real_word, seen) == "learn":
+            self.data["noticed"] = rest
+            self.accept(heard, written)
+            return "learn"
+        self["noticed"] = ([[heard, written, seen]] + rest)[:30]
+        return "ask"
+
+    def accept(self, heard, written):
+        self.data["noticed"] = [x for x in self["noticed"] if x[:2] != [heard, written]]
+        self.data["learned"] = ([[heard, written]] + [x for x in self["learned"] if x[0].lower() != heard.lower()])[:500]
+        self["corrections"] = [[heard, written]] + [x for x in self["corrections"] if x[0].lower() != heard.lower()]
+
+    def unlearn(self, pair):
+        """Undo, and never learn it again."""
+        self.data["noticed"] = [x for x in self["noticed"] if x[:2] != pair]
+        self.data["learned"] = [x for x in self["learned"] if x != pair]
+        self.data["corrections"] = [x for x in self["corrections"] if x != pair]
+        self["ignored"] = ([pair] + [x for x in self["ignored"] if x != pair])[:300]
+
+    def rewrite(self, entry, text):
+        entry["text"] = text
+        self._write("history.json", self.history)
+        self.to_send(entry["time"][:10])
+
+    def drop(self, entry):
+        self.history = [h for h in self.history if h is not entry]
+        self._write("history.json", self.history)
+        self.to_send(entry["time"][:10])
+
+    def days(self):
+        return self._read("stats.json", {})
+
+    def numbers(self):
+        """[(number, what it is)] for the cards on Home and Insights."""
+        stats = self.days()
+        words, seconds = (sum(v[i] for v in stats.values()) for i in (0, 1))
+        day = datetime.date.today()
+        if str(day) not in stats:
+            day -= datetime.timedelta(1)
+        row = 0
+        while str(day) in stats:
+            row += 1; day -= datetime.timedelta(1)
+        saved = max(0, words / 40 - seconds / 60)  # against typing 40 words a minute
+        return [(f"{words:,}", "words dictated"), (f"{words / max(seconds, 1) * 60:.0f}", "words a minute"), (f"{saved:.0f} min" if saved < 120 else f"{saved / 60:.1f} h", "saved compared with typing"),
+                (str(row), "day in a row" if row == 1 else "days in a row"), (f"{stats.get(str(datetime.date.today()), [0])[0]:,}", "words today"), (f"{max(v[0] for v in stats.values()) if stats else 0:,}", "words on your best day")]
+
+    def forget(self):
+        self.history = []
+        self._write("history.json", [])
+
+
+def default_microphone():
+    """Windows' own "whatever is the default now", which follows a headset that comes and goes; None: PortAudio's idea of it."""
+    for i, d in enumerate(sd.query_devices()):
+        if d["max_input_channels"] and "Sound Mapper" in d["name"]:
+            return i
+    return None
+
+
+def look_again():
+    """PortAudio lists the microphones only once. After a headset came or went the list is wrong, and opening one fails.
+    This ends every open recording; a meeting opens its microphone again by itself."""
+    sd._terminate()
+    sd._initialize()
+
+
+def why_no_microphone():
+    import winreg
+    path = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+    for p in (path, path + r"\NonPackaged"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, p) as k:
+                if winreg.QueryValueEx(k, "Value")[0] == "Deny":
+                    return "Windows blocks the microphone. Allow it in Settings > Privacy > Microphone"
+        except OSError:
+            pass
+    if not microphones():
+        return "No microphone is connected"
+    return "The microphone didn't start. Try again in a few seconds"
+
+
+def microphones():
+    try:
+        api = sd.query_hostapis(sd.default.hostapi)
+        return {d["name"]: i for i, d in enumerate(sd.query_devices()) if d["max_input_channels"] and d["hostapi"] == sd.default.hostapi and i in api["devices"]}
+    except Exception as e:
+        log(e)
+        return {}
+
+
+class Recorder:
+    """The microphone as 16 kHz mono, in memory only. A chosen microphone that isn't plugged in is replaced by the default one.
+    Opening it takes 0.2 to 0.3 s, enough to lose the first word, so the next one is opened ahead; it hears nothing until start()."""
+
+    def __init__(self, on_level, mic=""):
+        self.parts, self.lock, self.on_level, self.noise, self.mic, self.opened = [], threading.Lock(), on_level, -50.0, mic, time.time()
+        self.heard = time.time()
+        self.stream = sd.InputStream(device=microphones().get(mic, default_microphone()) if mic else default_microphone(), samplerate=RATE, channels=1, dtype="float32", blocksize=800, latency="low", callback=self._block)
+
+    def start(self):
+        self.stream.start()
+
+    def _block(self, data, frames, when, status):
+        x = data[:, 0].copy()
+        self.heard = time.time()
+        with self.lock:
+            self.parts.append(x)
+        db = 20 * float(np.log10(max(np.sqrt(float((x * x).mean())), 1e-6)))
+        if db > -90:
+            self.noise = max(-75, min(-38, db if db < self.noise else self.noise + 0.05))
+            self.on_level(max(0.0, min(1.0, (db - self.noise - 6) / 24)))
+
+    def take(self, everything=False):
+        with self.lock:
+            x = np.concatenate(self.parts) if self.parts else np.zeros(0, np.float32)
+            n = len(x) if everything else cut_point(x)
+            if n is None:
+                return None
+            self.parts = [x[n:]]
+            return x[:n]
+
+    def peek(self):
+        with self.lock:
+            return np.concatenate(self.parts)
+
+    def stop(self):
+        self.stream.stop()
+        self.stream.close()
+
+
+class Controller(QObject):
+    action, level, changed, finished, reopen = Signal(str), Signal(float), Signal(), Signal(object, str, str), Signal()
+    copied = Signal(object)  # the window the text was copied from, or None
+    meeting_changed, answered = Signal(), Signal(object, str)
+    fixed, lesson, said, drive_changed = Signal(str, str, bool), Signal(), Signal(str), Signal(str)
+    sent, called, signed_in, newer = Signal(str, str), Signal(str), Signal(), Signal()
+
+    def __init__(self, store, engine):
+        super().__init__()
+        self.store, self.engine = store, engine
+        if store["only_here"]:
+            engine.only_here(True)
+        self.phase, self.note, self.levels, self.session = "idle", "", [0.0] * 14, None
+        self.worker = ThreadPoolExecutor(1, "dictation")
+        self.last_window, self.last_text = None, ""
+        self.recent, self.finished_meeting = [], None
+        self.drive, self.saving, self.drive_next, self.drive_told = Drive(store.folder), threading.Lock(), 0.0, False
+        self.raw, self.order, self.meeting, self.thinking, self._meetings = "", "", None, False, None
+        self.keys = win.KeyListener(win.KEYS[store["key"]], self.action.emit)
+        self.action.connect(self.handle)
+        self.fixed.connect(self._fixed)
+        self.said.connect(lambda text: self.show(text, 6))
+        self.meeting_changed.connect(self._meeting_done)
+        self.sent.connect(self._sent)
+        self.called.connect(self._called)
+        self.signed_in.connect(self._signed_in)
+        self.updating, self.my_voice = False, MyVoice(store.folder)
+        self.call, self.call_problem, self.watcher = None, False, ThreadPoolExecutor(1, "calls")
+        self.call_timer = QTimer(self, interval=4000, timeout=lambda: self.store["auto_meeting"] != "off" and self.watcher.submit(self._look_for_call))
+        self.call_timer.start()
+        self.learner = Learner(win.front, lambda: self.keys.typed_since, lambda a, b, r: self.fixed.emit(a, b, self._not_a_word(a, r)), log)
+        self.level.connect(self._level)
+        self.copied.connect(self._edit)
+        self.clipboard = self.editing = self.ahead = None
+        self.ahead_lock, self.opener = threading.Lock(), ThreadPoolExecutor(1, "microphone")
+        self.opener.submit(self._open_ahead)
+        self.finished.connect(self._deliver)
+        self.note_timer = QTimer(self, singleShot=True, timeout=lambda: self.set("idle"))
+        self.ticker = QTimer(self, interval=400, timeout=self._tick)
+        self.idle = QTimer(self, interval=20000, timeout=self._idle)
+        self.idle.start()
+
+    @staticmethod
+    def _not_a_word(heard, reader):
+        """Asked in the learner's thread, which owns the spell checker."""
+        return judge(heard, heard + "x", reader.real_word, 1) == "learn"
+
+    def _fixed(self, heard, written, not_a_word):
+        """The user changed a word BolType typed."""
+        if not self.store["learn"]:
+            return
+        what = self.store.learn(heard, written, lambda _: False if not_a_word else None if not heard.isascii() else True)
+        if what == "learn":
+            self.show(f"Learned: {written}", 5)
+        if what:
+            self.lesson.emit()
+
+    def fix_entry(self, entry, text):
+        """A dictation corrected on the Home page."""
+        got, old = fixes(entry["text"], entry["text"], text), entry["text"]
+        self.store.rewrite(entry, text)
+        if not got or text == old:
+            return
+
+        def work():  # not in the window's thread: Windows' spell checker needs one of its own
+            try:
+                from .learn import Reader
+                reader = Reader()
+                for heard, written in got:
+                    self.fixed.emit(heard, written, self._not_a_word(heard, reader))
+            except Exception as e:
+                log(e)
+        threading.Thread(target=work, daemon=True, name="correct").start()
+
+    def send_waiting(self):
+        """What was dictated, as one Google document per day, and the Notes page as another. At most once a minute; again later if it fails."""
+        d = self.store.data
+        if not (d["drive_all"] and d["drive_waiting"] and self.drive.connected and not self.session and time.time() > self.drive_next) or self.saving.locked():
+            return
+        self.drive_next = time.time() + 60
+        what, d["drive_waiting"] = d["drive_waiting"][0], d["drive_waiting"][1:]  # first off the list, so what is said meanwhile puts it there again
+        name, content = ("Notes", notes_page(self.store.notes())) if what == "notes" else (f"{what} Dictations", day_page(what, self.store.history))
+
+        def work():
+            try:
+                with self.saving:
+                    got = self.drive.save(name, content, d["drive_docs"].get(what, ""))
+                self.drive_told = False
+                self.sent.emit(what, got)
+            except Exception as e:
+                if not isinstance(e, Problem):
+                    log(e)
+                self.sent.emit(what, "")
+                if not self.drive_told:  # say it once, not every five minutes
+                    self.drive_told = True
+                    self.said.emit(str(e) if isinstance(e, Problem) else "Google Drive: not saved yet. I'll try again")
+        threading.Thread(target=work, daemon=True, name="drive").start()
+
+    def _sent(self, what, doc):
+        if doc:
+            self.store["drive_docs"] = {**self.store["drive_docs"], what: doc}
+        else:
+            self.drive_next = time.time() + 300
+            self.store.to_send(what)
+
+    def _update(self):
+        """A newer version was installed: change to it while nobody uses this one. Tried once; a click on the icon always does it too."""
+        busy = self.session or self.phase != "idle" or self.call or self.saving.locked() or (self.meeting and self.meeting.state != "done")
+        if self.updating or not win.newer_installed():
+            return
+        self.newer.emit()  # the window shows a button
+        if not busy and not any(x.isVisible() and not x.isMinimized() and not isinstance(x, Pill) for x in QApplication.topLevelWidgets()):
+            self.update_now(False)
+
+    def update_now(self, show=True):
+        """show: the new version opens its window, because the user pressed the button."""
+        if self.meeting and self.meeting.state != "done" or self.session:
+            return self.show("I update when your notes are finished", 6)
+        self.updating = True
+        try:
+            win.start_newer(show)
+        except OSError as e:
+            log(e)
+
+    def _idle(self):
+        self._update()
+        self.send_waiting()
+        self.worker.submit(self.engine.unload_if_idle, self.store["idle_minutes"])
+        if not self.store["idle_minutes"]:
+            self.engine.keep_awake(self.store["grammar"])
+        if not self.session:
+            self.opener.submit(self._open_ahead)
+
+    def set(self, phase, note=""):
+        self.note_timer.stop()
+        self.phase, self.note = phase, note
+        self.changed.emit()
+
+    def show(self, note, seconds=4):
+        if not self.session:
+            self.set("note", note)
+            self.note_timer.start(int(seconds * 1000))
+
+    def _level(self, v):
+        if self.session:
+            self.levels = self.levels[1:] + [v]
+            self.changed.emit()
+
+    def handle(self, action):
+        if action == "begin":
+            self.begin()
+        elif action == "lock" and self.session:
+            self.set("free")
+        elif action == "finish":
+            self.finish()
+        elif action == "edit":
+            self.edit()
+        elif action == "meeting":
+            self.toggle_meeting()
+        elif action == "write":
+            self.compose()
+        elif action.startswith("rewrite"):
+            i = int(action[7:])
+            if i < len(self.store["rewrites"]) and self.store["rewrites"][i][1]:
+                self.edit(self.store["rewrites"][i][1])
+        elif action == "again":
+            if self.store.history and not self.session:
+                self.worker.submit(self._again, self.store.history[0]["text"])
+        elif action == "cancel" and self.session:
+            self.session["cancelled"] = True
+            self._end()
+            self.set("idle")
+
+    def compose(self):
+        """Ctrl+Alt+W: listen to what is needed, then write it where the cursor is."""
+        if self.session or self.phase == "working" or self.clipboard is not None:
+            return
+        if not self.engine.editor:
+            return self.show("Writing for you needs your server")
+        window, program, problem = win.target()
+        if problem or program in win.TERMINALS:
+            return self.show("Click where the text should go first, then press Ctrl+Alt+W")
+        self.editing = ("", window)
+        self.keys.reset()
+        self.keys.click()
+
+    def edit(self, order=""):
+        """Ctrl+Alt+X: copy the selected text, then listen to what should happen to it. With an order: do that."""
+        if self.session or self.phase == "working" or self.clipboard is not None:
+            return
+        if not self.engine.editor:
+            return self.show("Changing text needs your server")
+        window, program, problem = win.target()
+        if problem or program in win.TERMINALS:  # Ctrl+C stops programs there
+            return self.show("Changing text doesn't work here")
+        self.order = order
+        old, self.clipboard = QGuiApplication.clipboard().mimeData(), QMimeData()
+        for f in old.formats():
+            self.clipboard.setData(f, old.data(f))
+        self.worker.submit(lambda: self.copied.emit(window if win.copy_selection() else None))
+
+    def _edit(self, window):
+        text = QGuiApplication.clipboard().text().replace("\r\n", "\n") if window else ""
+        if window:
+            QGuiApplication.clipboard().setMimeData(self.clipboard)  # the user's own clipboard back
+        self.clipboard = None
+        if not text.strip() and not self.order:
+            return self.compose()  # nothing selected: write something new
+        if not text.strip():
+            return self.show("Select some text first, then press the shortcut")
+        if len(text) > 3000:
+            return self.show("That's too much text. Select up to 3,000 characters")
+        if self.order:
+            self.set("working")
+            return self.worker.submit(self._ordered, (text, window), self.order)
+        self.editing = (text, window)
+        self.keys.reset()
+        self.keys.click()  # listens hands-free until the key is tapped
+
+    def _open_ahead(self):
+        """In the background. Renewed every minute, because the default microphone changes when a headset is plugged in."""
+        with self.ahead_lock:
+            old = self.ahead
+            if old and old.mic == self.store["mic"] and time.time() - old.opened < 60:
+                return
+            self.ahead = None
+            try:
+                if old:
+                    old.stop()
+                self.ahead = Recorder(self.level.emit, self.store["mic"])
+            except Exception as e:
+                log(e)
+
+    def _microphone(self):
+        with self.ahead_lock:
+            ready, self.ahead = self.ahead, None
+        if ready and ready.mic == self.store["mic"]:
+            try:
+                ready.start()
+                return ready
+            except Exception as e:  # unplugged meanwhile, or the PC slept
+                log(e)
+        return self.new_microphone(self.level.emit)
+
+    def new_microphone(self, on_level):
+        """A started recorder. If it fails: once more with a fresh list of microphones, then with the default one, then with any."""
+        error = None
+        for attempt, mic in enumerate((self.store["mic"], self.store["mic"], "", *microphones())):
+            try:
+                if attempt == 1:
+                    look_again()
+                r = Recorder(on_level, mic)
+                r.start()
+                return r
+            except Exception as e:
+                error = error or e
+        raise error
+
+    def begin(self):
+        editing, self.editing = self.editing, None
+        if self.session:
+            return
+        try:
+            recorder = self._microphone()
+        except Exception as e:
+            log(e)
+            self.keys.reset()
+            self.show(why_no_microphone(), 6)
+            return
+        self.levels = [0.0] * 14
+        self.session = {"recorder": recorder, "mode": self.store["mode"], "language": None, "texts": [], "cancelled": False, "started": time.time(), "edit": editing}
+        self.set("recording")
+        self._sound("begin")
+        self.worker.submit(self.engine.prepare, self.store["mode"], bool(editing) or self.store["grammar"])  # loads while you are still talking
+        self.ticker.start()
+
+    def _tick(self):
+        s = self.session
+        if not s:
+            return
+        if self.engine.remote and s["mode"] == "auto" and not s.get("asked") and len(s["recorder"].parts) >= 60:  # 3 s
+            s["asked"] = True
+            self.worker.submit(self._language, s, s["recorder"].peek())
+        piece = s["recorder"].take()
+        if piece is not None:
+            s["asked"] = False
+            self.worker.submit(self._piece, s, piece)
+        if time.time() - s["started"] > LONGEST:
+            self.keys.reset()
+            self.finish()
+
+    def _language(self, s, audio):
+        """Finds out the language while you are still talking, so the text comes sooner."""
+        try:
+            s["language"] = None if s["cancelled"] or self.engine.silent(audio) else self.engine.language(audio)
+        except Exception as e:
+            log(e)
+
+    def _piece(self, s, audio):
+        if not s["cancelled"]:
+            language, s["language"] = s["language"], None
+            if len(audio) < 3 * RATE:  # too short to hear the language in
+                language = language or s.get("before")
+            text, language = self.engine.transcribe(audio, s["mode"], language)
+            if text and len(audio) > len(s.get("voice", ())):
+                s["voice"] = audio
+            s["before"] = language or s.get("before")
+            s["texts"].append(text)
+
+    def _end(self):
+        s, self.session = self.session, None
+        self.ticker.stop()
+        s["recorder"].stop()
+        self.opener.submit(self._open_ahead)
+        return s
+
+    def finish(self):
+        s = self.session
+        if not s or s.get("ending"):
+            return
+        s["ending"], s["seconds"] = True, time.time() - s["started"]
+        self.set("working")
+        self._sound("end")
+        QTimer.singleShot(200, lambda: self._finish(s))  # people let go of the key on the last syllable
+
+    def _finish(self, s):
+        if self.session is not s:
+            return
+        self._end()
+        self.worker.submit(self._last, s, s["recorder"].take(True))
+
+    def _last(self, s, audio):
+        try:
+            self._piece(s, audio)
+            d = self.store.data
+            if s["edit"]:
+                return self._change(s)
+            text = tidy(join(s["texts"]), d["corrections"], d["dictionary"], d["roman"], d["marks"], d["clean"], d["leave_out"])
+            text, enter = enter_said(text) if d["say_enter"] else (text, False)
+            if d["grammar"] and self.engine.editor and self.engine.where == "server" and len(text.split()) >= 8 and "\n" not in text \
+                    and not re.search(r"[\u0900-\u097F]", "".join(s["texts"])):  # English only: the model spoils mixed text
+                text = self.engine.editor.clean(text)
+            text = apply_corrections([[a, b.replace("\n", "\\n")] for a, b in d["snippets"]], text)
+            self.raw = join(s["texts"])
+            problem = window = None
+            if text:
+                window, program, problem = win.target()
+                self.store.count(text, s.get("seconds", 0))
+                text = for_chat(text, self.style(window, program)[1])
+                if window == self.last_window and not self.keys.typed_since and text[0] not in ",.?!\n" and self.last_text[-1:] != "\n":
+                    typed = " " + text  # two dictations in a row don't stick together
+                else:
+                    typed = text
+                if not problem and not win.type_text(typed, program):
+                    problem = "failed"
+                if not problem:
+                    self.last_window, self.last_text, self.keys.typed_since = window, text, False
+                    if d["learn"] and program not in win.TERMINALS and not enter:
+                        self.learner.watch(text)
+            if enter and not problem:
+                if not text:
+                    window, program, problem = win.target()
+                    problem = problem or "entered"
+                if problem in (None, "entered") and program not in win.TERMINALS:  # there it would run a command
+                    win.press_enter(window)
+                    self.last_window = None  # what comes next starts a new text
+            self.finished.emit(None, text, problem or "")
+            if text and d["learn_voice"] and self.my_voice.wants_more() and len(s.get("voice", ())) >= 3 * RATE:
+                self.watcher.submit(self._learn_voice, s["voice"])
+        except Exception as e:
+            log(e)
+            self.finished.emit(e, "", "")
+
+    def _learn_voice(self, audio):
+        """After the text is typed, so nobody waits for it. Only a dictation in which one voice speaks counts."""
+        try:
+            turns = self.engine.turns(audio[:10 * RATE])
+            if len(turns) == 1 and turns[0][2] is not None and turns[0][3] >= 2 and self.store["learn_voice"]:
+                self.my_voice.add(turns[0][2], lambda: self.store["learn_voice"])
+        except Exception as e:
+            log(e)
+
+    def only_here(self, on):
+        """In turn with the dictations, so none is split between the two places."""
+        self.worker.submit(self.engine.only_here, on)
+        self.worker.submit(lambda: self.changed.emit())
+
+    def speech_place(self):
+        if self.store["only_here"] or not self.engine.remote:
+            return "This laptop only"
+        return "Server not reachable, using this laptop" if getattr(self.engine.remote, "failed", 0) else "Your server"
+
+    def forget_voice(self):
+        self.store["learn_voice"] = False
+        self.my_voice.forget()
+
+    def _change(self, s):
+        """Puts the edited text in place of the selected one."""
+        (text, window), order = s["edit"], join(s["texts"])
+        if not text:
+            return self._write(window, order, s.get("before"))
+        new = self.engine.editor.edit(text.strip(), order) if order else ""
+        if new is None:
+            return self.finished.emit(None, "", "unedited")
+        if new:
+            new = text[:len(text) - len(text.lstrip())] + new + text[len(text.rstrip()):]
+        now, program, problem = win.target()
+        if new and not problem and (now != window or not win.type_text(new, program)):
+            problem = "failed"
+        self.finished.emit(None, new, problem or "")
+
+    def style(self, window, program):
+        """-> (kind of app, style for it)"""
+        kind = win.kind_of(program, win.title_of(window), self.store["apps"])
+        if program and program not in win.BROWSERS and "python" not in program:
+            self.recent = [program] + [p for p in self.recent if p != program][:5]
+        return kind, self.store["styles"][kind]
+
+    def _write(self, window, order, spoken):
+        """Types a new text made from what the user asked for. If they went to another window meanwhile, it goes to the clipboard."""
+        d = self.store.data
+        order = tidy(order, d["corrections"], d["dictionary"], False, False, d["clean"], d["leave_out"])
+        kind, style = self.style(window, win.target()[1])
+        text = self.engine.editor.compose(order, d["my_name"], spoken, kind, style) if order else ""
+        if text and style in ("light", "small") and "\n" not in text:
+            text = for_chat(text, style)
+        if text is None:
+            return self.finished.emit(None, "", "unwritten")
+        if text and d["roman"]:
+            text = to_roman(text)
+        self.raw = order
+        now, program, problem = win.target()
+        if text and not problem and (now != window or not win.type_text(text, program)):
+            problem = "failed"
+        self.finished.emit(None, text, problem or "")
+
+    def _ordered(self, what, order):
+        try:
+            self._change({"edit": what, "texts": [order]})
+        except Exception as e:
+            log(e)
+            self.finished.emit(e, "", "")
+
+    # ---- meetings
+
+    @property
+    def meetings_folder(self):
+        return os.path.join(self.store.folder, "meetings")
+
+    def meetings(self):
+        if self._meetings is None:
+            self._meetings = meeting.load(self.meetings_folder)
+        return self._meetings
+
+    def start_meeting(self):
+        if self.meeting and self.meeting.state == "listening":
+            return True
+
+        def microphone():
+            return self.new_microphone(lambda v: None)
+        try:
+            m = meeting.Meeting(self.meetings_folder, self.engine, self.store, microphone, self.store["meeting_pc"], lambda: bool(self.session) or self.phase == "working", self.meeting_changed.emit)
+            m.me = self.my_voice.centre if self.store["learn_voice"] else None
+        except Exception as e:
+            log(e)
+            self.show(why_no_microphone(), 6)
+            return False
+        self.meetings().insert(0, m.data)
+        self.meeting = m
+        self.worker.submit(self.engine.prepare, self.store["mode"])
+        self.meeting_changed.emit()
+        return True
+
+    def _look_for_call(self):
+        try:
+            using, call = calls.listening(), self.call  # the main thread may end the call meanwhile
+            if call and call["program"] in using:  # another tab in front changes the title, not the call
+                return self.called.emit(f"{call['name']}|{call['program']}")
+            name, program = calls.meeting_in(using, calls.titles(using & win.BROWSERS)) if using else ("", "")
+            self.called.emit(f"{name}|{program}" if name else "")
+        except Exception as e:
+            if not self.call_problem:  # once in the log, not every 4 seconds; it goes on looking
+                self.call_problem = True
+                log(e)
+
+    def _called(self, what):
+        """Every 4 seconds: which call is going on, or "". Notes start and stop with it."""
+        now, c = time.time(), self.call
+        if what:
+            name, program = what.split("|")
+            if not c:
+                c = self.call = {"name": name, "program": program, "since": now, "done": False, "notes": None}
+            c["last"] = now
+            if not c["done"] and now - c["since"] >= (3 if name in calls.QUICK else 25):
+                c["done"] = True
+                if self.meeting and self.meeting.state == "listening":
+                    return
+                if self.store["auto_meeting"] == "ask":
+                    self.show(f"{name} call. Ctrl+Alt+N takes notes", 12)
+                elif self.start_meeting():
+                    c["notes"] = self.meeting
+                    self.show(f"{name}: taking notes. Ctrl+Alt+N stops", 8)
+        elif c and now - c["last"] > 40:  # long enough for a change of headset or a lost connection
+            self.call = None
+            if c["notes"] and c["notes"] is self.meeting and self.meeting.state == "listening":
+                self.stop_meeting(c["last"] + 2)
+                self.show("The call is over. Writing the summary…", 6)
+
+    def toggle_meeting(self):
+        """Ctrl+Alt+N, in any app."""
+        if self.meeting and self.meeting.state == "listening":
+            self.stop_meeting()
+            self.show("Notes stopped. Writing the summary…", 6)
+        elif self.start_meeting():
+            self.show("Taking notes. Ctrl+Alt+N stops", 5)
+
+    def _meeting_done(self):
+        m = self.meeting
+        if not m or m.state != "done" or m is self.finished_meeting:
+            return
+        self.finished_meeting = m
+        if not m.data["lines"]:
+            self.delete_meeting(m.data)
+            self.meeting_changed.emit()
+            return self.show("Nobody spoke, so there are no notes")
+        self.show("Your notes are ready", 6)
+        if self.store["copy_to"]:
+            try:
+                name = "".join(x for x in m.data["title"] if x.isalnum() or x in " -_\u0900-\u097F" or "\u0900" <= x <= "\u097f").strip()
+                with open(os.path.join(self.store["copy_to"], f"{m.data['id'][:10]} {name or 'Meeting'} {m.data['id'][11:]}.md"), "w", encoding="utf-8") as f:
+                    f.write(meeting.markdown(m.data))
+            except OSError as e:
+                log(e)
+                self.show("The copy couldn't be saved. Check the folder on the Meetings page", 8)
+        if self.store["telegram"]:
+            self.telegram(m.data)
+        if self.store["drive"] and self.drive.connected:
+            self.to_drive(m.data)
+
+    def telegram(self, data=None, text=""):
+        """A meeting, or a text, to the user's own Telegram chat."""
+        if not self.engine.telegram:
+            return self.show("Telegram needs your server")
+        if data:
+            message, name, file = f"{data['title']}\n{data['started']}\n\n{data['summary'] or 'No summary.'}", data["title"][:60] + ".txt", meeting.markdown(data)
+        else:
+            long = len(text) > 3900
+            message, name, file = (text[:300] + "…" if long else text), "Note.txt", text if long else ""
+
+        def work():
+            try:
+                done = self.engine.telegram.send(message, name, file)
+            except Exception as e:
+                log(e)
+                done = False
+            self.said.emit("Sent to Telegram" if done else "Telegram: not sent. Try again in a minute")
+        threading.Thread(target=work, daemon=True, name="telegram").start()
+
+    def to_drive(self, data=None, text=""):
+        """A meeting, or a text, as a document in the user's Google Drive. A meeting sent again replaces its document."""
+        name = f"{data['id'][:10]} {data['title']}" if data else time.strftime("%Y-%m-%d %H.%M ") + " ".join(text.split()[:6])[:60]
+        content = page(data, text)
+
+        def work():
+            try:
+                with self.saving:
+                    got = self.drive.save(name, content, data.get("drive", "") if data else "")
+                if data and data.get("drive") != got:
+                    data["drive"] = got
+                    if any(m["id"] == data["id"] for m in self.meetings()):  # not deleted meanwhile
+                        self.save_meeting(data)
+                said = "Saved in Google Drive"
+            except Problem as e:
+                said = str(e)
+            except Exception as e:
+                log(e)
+                said = "Google Drive: not saved. Try again in a minute"
+            self.said.emit(said)
+        threading.Thread(target=work, daemon=True, name="drive").start()
+
+    def _signed_in(self):
+        """On the main thread, like every other change to these lists. Maybe another account: its documents start anew."""
+        waiting = [x for x in self.store["drive_waiting"] if x in ("notes", str(datetime.date.today()))]
+        self.store.data.update(drive=True, drive_all=True, drive_docs={}, drive_waiting=waiting)
+        self.store["drive"] = True
+
+    def use_drive_app(self, place):
+        try:
+            self.drive.use(place)
+            there = os.listdir(self.drive.folder)  # from an earlier time: go on in the same documents
+        except (Problem, OSError) as e:
+            return self.drive_changed.emit(str(e) if isinstance(e, Problem) else "It did not work. Please try again")
+        self._signed_in(); self.drive_next = 0.0
+        self.store["drive_docs"] = {**{f[:10]: f for f in there if re.fullmatch(r"\d{4}-\d\d-\d\d Dictations\.docx", f)}, **({"notes": "Notes.docx"} if "Notes.docx" in there else {})}
+        self.drive_changed.emit("")
+
+    def connect_drive(self, path, stop):
+        def work():
+            try:
+                self.drive.connect(path, stop=stop)
+                self.signed_in.emit()
+                self.drive_changed.emit("")
+            except Problem as e:
+                self.drive_changed.emit(str(e))
+            except Exception as e:
+                log(e)
+                self.drive_changed.emit("It did not work. Please try again")
+        threading.Thread(target=work, daemon=True, name="drive sign-in").start()
+
+    def stop_meeting(self, last=None):
+        if self.meeting:
+            self.meeting.stop(last)
+
+    def save_meeting(self, data):
+        try:
+            meeting.save(self.meetings_folder, data)
+        except OSError as e:
+            log(e)
+
+    def delete_meeting(self, data):
+        self._meetings = [d for d in self.meetings() if d is not data]
+        meeting.delete(self.meetings_folder, data)
+
+    def think(self, data, question=""):
+        """In the background: answers a question about a meeting, or writes its summary again."""
+        if self.thinking or not self.engine.editor:
+            return
+        self.thinking = True
+
+        def work():
+            try:
+                if question:
+                    text = meeting.answer(data, question, self.engine.editor) or "No answer. Your server may not be reachable; try again in a minute."
+                else:
+                    done = meeting.summarise(data, self.engine.editor, self.store["summary_language"])
+                    text = "" if done else "That didn't work: too little was said, or your server isn't reachable."
+                    if done and data in self.meetings():
+                        self.save_meeting(data)
+            except Exception as e:
+                log(e)
+                text = "That didn't work. Please try again."
+            self.thinking = False
+            self.answered.emit(data, text)
+        threading.Thread(target=work, daemon=True, name="thinking").start()
+
+    def _again(self, text):
+        """Ctrl+Alt+Z types the last dictation once more."""
+        window, program, problem = win.target()
+        if not problem:
+            win.type_text(text, program)
+
+    def _deliver(self, error, text, problem):
+        if self.phase == "working":
+            self.set("idle")
+        if error:
+            self.show("That didn't work. Please try again")
+        elif problem == "unedited":
+            self.show("The edit didn't work. Your text is unchanged")
+        elif problem == "entered":
+            pass
+        elif problem == "unwritten":
+            self.show("Couldn't write it. Your server may not be reachable; try again", 6)
+        elif not text:
+            self.show("Didn't hear anything", 1.5)
+        elif problem == "password":
+            self.show("BolType doesn't type into password fields")
+            return
+        else:
+            self.store.remember(text, self.raw)
+            self.raw = ""
+            if problem:
+                QGuiApplication.clipboard().setText(text)
+                why = {"admin": "That app runs as administrator", "nowhere": "No text field"}.get(problem, "Couldn't type here")
+                self.show(f"{why}. Click where you want it, then Ctrl+V", 8)
+
+    def _sound(self, which):
+        if self.store["sounds"]:
+            import winsound
+            threading.Thread(target=winsound.Beep, args=(880 if which == "begin" else 660, 60), daemon=True).start()
+
+
+def log(e):
+    try:
+        path = os.path.join(FOLDER, "errors.log")
+        os.makedirs(FOLDER, exist_ok=True)
+        with open(path, "a" if not os.path.exists(path) or os.path.getsize(path) < 200000 else "w", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "".join(traceback.format_exception(e)) + "\n")
+    except OSError:
+        pass
+
+
+class Pill(QWidget):
+    """Floats at the bottom of the screen and never takes the cursor away from the app you are writing in."""
+
+    def __init__(self, c, menu):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
+        self.c, self.menu, self.hover, self.shape, self.screen_ = c, menu, False, (42.0, 9.0), None
+        self.pressed = self.moving = None
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setMouseTracking(True)
+        self.setAccessibleName("BolType")
+        self.font_ = QFont("Segoe UI", 10, QFont.DemiBold)
+        self.anim = QTimer(self, interval=16, timeout=self._step)
+        c.changed.connect(self.refresh)
+        c.meeting_changed.connect(self.update)
+        win.never_take_focus(int(self.winId()))
+        self.refresh()
+
+    def goal(self):
+        p = self.c.phase
+        if p == "idle":
+            return (60.0, 24.0) if self.hover else (42.0, 9.0)
+        if p == "note":
+            return QFontMetrics(self.font_).horizontalAdvance(self.c.note) + 36.0, 38.0
+        return (190.0 if p == "free" else 124.0), 38.0
+
+    def refresh(self):
+        if self.c.phase == "idle" and not self.c.store["show_pill"]:
+            self.hide()
+            return
+        width = int(max(self.goal()[0], self.shape[0], 72)) + 8
+        mid = self.place(width)
+        want = (mid.x() - width // 2, mid.y() - 23, width, 46)
+        if self.geometry().getRect() != want:
+            self.setGeometry(*want)
+        if not self.isVisible():
+            self.show()
+        if not self.anim.isActive():
+            self.anim.start()
+        self.update()
+
+    def place(self, width):
+        """Middle of the pill: where the user dragged it, or the bottom of the screen the mouse is on."""
+        at = self.moving or self.c.store["pill_at"]
+        screen = QGuiApplication.screenAt(QPoint(*at)) if at else None
+        if self.moving and not screen:  # dragged past the edge: stay on the screen it is on
+            screen = self.screen()
+        if screen:
+            area, (x, y) = screen.availableGeometry(), at
+        else:  # never moved, or that monitor is gone
+            if self.screen_ not in QGuiApplication.screens() or self.c.phase == "recording" and self.shape[1] < 30:
+                self.screen_ = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+            area = self.screen_.availableGeometry()
+            x, y = area.center().x(), area.bottom() - 29
+        half = width // 2  # long notes stay on the screen too
+        return QPoint(max(area.left() + half, min(area.right() - half, x)), max(area.top() + 23, min(area.bottom() - 22, y)))
+
+    def back_to_bottom(self):
+        self.c.store["pill_at"] = None
+        self.refresh()
+
+    def _step(self):
+        a, b = self.shape, self.goal()
+        self.shape = tuple(x + (y - x) * 0.3 if abs(y - x) > 0.5 else y for x, y in zip(a, b))
+        if self.shape == b and self.c.phase != "working":
+            self.anim.stop()
+            self.refresh_size()
+        self.update()
+
+    def refresh_size(self):
+        if self.isVisible() and self.width() != int(max(self.goal()[0], 72)) + 8:
+            self.refresh()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor(0, 0, 0, 1))  # so the thin idle line is easy to click
+        (sw, sh), phase, mid = self.shape, self.c.phase, QPointF(self.width() / 2, self.height() / 2)
+        box = QRectF(mid.x() - sw / 2, mid.y() - sh / 2, sw, sh)
+        quiet = phase == "idle" and not self.hover
+        p.setPen(QColor(255, 255, 255, 60))
+        p.setBrush(QColor(128, 128, 128, 120) if quiet else QColor(18, 20, 26, 240))
+        p.drawRoundedRect(box, sh / 2, sh / 2)
+        p.setClipRect(box)
+        p.setPen(Qt.NoPen)
+        p.setBrush(Qt.white)
+        if phase == "idle" and self.hover:
+            p.drawEllipse(mid, 4, 4)
+        elif phase in ("recording", "free"):
+            for i, v in enumerate(self.c.levels):
+                h = 3 + 18 * v
+                p.drawRoundedRect(QRectF(mid.x() - 41 + i * 6, mid.y() - h / 2, 3, h), 1.5, 1.5)
+            if phase == "free":
+                p.setBrush(QColor(255, 255, 255, 45)); p.drawEllipse(QPointF(box.left() + 21, mid.y()), 13, 13)
+                p.setBrush(QColor(235, 64, 52)); p.drawEllipse(QPointF(box.right() - 21, mid.y()), 13, 13)
+                p.setBrush(Qt.white); p.drawRoundedRect(QRectF(box.right() - 25.5, mid.y() - 4.5, 9, 9), 2, 2)
+                pen = p.pen(); pen.setStyle(Qt.SolidLine); pen.setColor(Qt.white); pen.setWidthF(2); p.setPen(pen)
+                x, y = box.left() + 21, mid.y()
+                p.drawLine(QPointF(x - 4, y - 4), QPointF(x + 4, y + 4)); p.drawLine(QPointF(x - 4, y + 4), QPointF(x + 4, y - 4))
+        elif phase == "working":
+            for i in range(3):
+                p.setBrush(QColor(255, 255, 255, int(90 + 165 * max(0, np.sin(time.time() * 7 - i * 0.9)))))
+                p.drawEllipse(QPointF(mid.x() - 12 + i * 12, mid.y()), 3, 3)
+        if self.c.meeting and self.c.meeting.state == "listening" and phase == "idle" and not self.hover:
+            p.setClipping(False); p.setBrush(QColor(235, 64, 52)); p.drawEllipse(mid, 4.5, 4.5)  # taking meeting notes
+        if phase == "note":
+            p.setPen(Qt.white); p.setFont(self.font_)
+            p.drawText(box, Qt.AlignCenter, self.c.note)
+
+    def enterEvent(self, _):
+        self.hover = True
+        self.setToolTip(f"Click to dictate, or hold {self.c.store['key']}. Drag to move." if self.c.phase == "idle" else "")
+        self.refresh()
+
+    def leaveEvent(self, _):
+        self.hover = False
+        self.refresh()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.RightButton:
+            self.menu.popup(e.globalPosition().toPoint())
+        elif e.button() == Qt.LeftButton:
+            self.pressed = e.globalPosition().toPoint(), self.geometry().center()
+
+    def mouseMoveEvent(self, e):
+        if self.pressed and e.buttons() & Qt.LeftButton:
+            start, middle = self.pressed
+            by = e.globalPosition().toPoint() - start
+            if self.moving or by.manhattanLength() > 6:  # a shaky click is still a click
+                self.moving = [middle.x() + by.x(), middle.y() + by.y()]
+                self.refresh()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.LeftButton or not self.pressed:
+            return
+        self.pressed = None
+        if self.moving:
+            mid = self.place(80)
+            self.moving = None
+            self.c.store["pill_at"] = [mid.x(), mid.y()]
+            self.refresh()
+        elif self.c.phase == "note":
+            self.c.set("idle")
+        elif self.c.phase == "free" and e.position().x() < self.width() / 2 - 58:
+            self.c.keys.reset(); self.c.handle("cancel")
+        elif self.c.phase in ("idle", "free"):
+            self.c.keys.click()
+
+
+def icon():
+    pm = QPixmap(64, 64); pm.fill(Qt.transparent)
+    p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing); p.setPen(Qt.NoPen)
+    p.setBrush(QColor("#5b63e6")); p.drawRoundedRect(2, 14, 60, 36, 18, 18)
+    p.setBrush(Qt.white)
+    for i, h in enumerate((8, 18, 26, 14, 20, 8)):
+        p.drawRoundedRect(QRectF(13 + i * 7, 32 - h / 2, 4, h), 2, 2)
+    p.end()
+    return QIcon(pm)
+
+
+class App:
+    def __init__(self, store=None, engine=None):
+        self.qt = QApplication.instance() or QApplication(sys.argv)
+        self.qt.setQuitOnLastWindowClosed(False)
+        self.qt.setWindowIcon(icon())
+        self.store = store or Store()
+        self.c = Controller(self.store, engine or Engine())
+        self.settings = Window(self.c, MODES, microphones())
+        self.menu = QMenu()
+        group = QActionGroup(self.menu)
+        for mode, text in MODES.items():
+            a = QAction(text, self.menu, checkable=True); group.addAction(a); self.menu.addAction(a)
+            a.triggered.connect(lambda _=False, m=mode: self.settings.mode.setCurrentIndex(list(MODES).index(m)))
+            a.setData(mode)
+        self.menu.aboutToShow.connect(lambda: [a.setChecked(a.data() == self.store["mode"]) for a in group.actions()])
+        self.menu.addSeparator()
+        self.note_taker = self.menu.addAction("", self._meeting)
+        self.menu.aboutToShow.connect(lambda: self.note_taker.setText("Stop the meeting and summarise" if self._listening() else "Take meeting notes"))
+        self.menu.addAction("Copy the last dictation", lambda: self.store.history and QGuiApplication.clipboard().setText(self.store.history[0]["text"]))
+        self.menu.addAction("Move the pill back to the bottom", lambda: self.pill.back_to_bottom())
+        self.menu.addAction("Open BolType", self.open_settings)
+        self.menu.addAction("Quit BolType", self.qt.quit)
+        self.pill = Pill(self.c, self.menu)
+        self.tray = QSystemTrayIcon(icon(), self.qt)
+        self.tray.setToolTip("BolType"); self.tray.setContextMenu(self.menu)
+        self.tray.activated.connect(lambda why: self.open_settings() if why == QSystemTrayIcon.Trigger else None)
+        self.tray.show()
+
+    def _listening(self):
+        return self.c.meeting and self.c.meeting.state == "listening"
+
+    def _meeting(self):
+        self.settings.pages["Meetings"].toggle()
+        self.settings.go("Meetings")
+        self.open_settings()
+
+    def open_settings(self):
+        self.settings.showNormal(); self.settings.raise_(); self.settings.activateWindow()
+
+
+def main():
+    if not win.only_copy():
+        return 0
+    sys.excepthook = lambda t, e, tb: log(e)
+    store = Store()
+    store.add_waiting()
+    if not store["startup_set"] and "BOLTYPE_NAME" not in os.environ:  # once; whoever turns it off keeps it off
+        try:
+            win.start_with_windows(True)
+        except OSError as e:
+            log(e)
+        store["startup_set"] = True
+    app = App(store)
+    app.c.reopen.connect(lambda: (app.open_settings(), win.answer()))
+    win.when_opened_again(app.c.reopen.emit)
+    if not app.store["welcomed"] or "--hidden" not in sys.argv:
+        app.store["welcomed"] = True
+        app.open_settings()
+    app.c.worker.submit(app.c.engine.prepare, app.store["mode"], app.store["grammar"])
+    code = app.qt.exec()
+    os._exit(code)  # don't wait for a transcription nobody needs any more

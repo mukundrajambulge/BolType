@@ -1,0 +1,431 @@
+"""Logic without any Windows or window code, so it can be tested: key gestures, cutting audio, tidying text."""
+import re
+import unicodedata
+
+import numpy as np
+
+RATE = 16000
+
+
+class KeyMachine:
+    """hold key = record while held; double tap = hands-free until the next tap; Esc = discard;
+    key + any other key = it was a normal shortcut, so discard."""
+    TAP, GAP = 0.35, 0.7
+    ESC = 0x1B
+
+    def __init__(self):
+        self.state, self.down, self.since, self.last_tap = "idle", False, 0.0, None
+
+    def trigger(self, down, now):
+        if down == self.down:
+            return []
+        self.down = down
+        if self.state == "idle" and down:
+            double = self.last_tap is not None and now - self.last_tap < self.GAP
+            self.last_tap = None
+            self.state, self.since = ("locked" if double else "holding"), now
+            return ["begin", "lock"] if double else ["begin"]
+        if self.state == "holding" and not down:
+            self.state = "idle"
+            if now - self.since < self.TAP:
+                self.last_tap = now
+                return ["cancel"]
+            return ["finish"]
+        if self.state == "locked" and down:
+            self.state = "idle"
+            return ["finish"]
+        return []
+
+    def key(self, code, down):
+        if down and (self.state == "holding" or self.state == "locked" and code == self.ESC):
+            self.state = "idle"
+            return ["cancel"]
+        return []
+
+    def click(self):
+        self.last_tap = None
+        if self.state == "idle":
+            self.state = "locked"
+            return ["begin", "lock"]
+        self.state = "idle"
+        return ["finish"]
+
+    def reset(self):
+        self.state, self.last_tap = "idle", None
+
+
+# ---- audio
+
+LIMIT, SEARCH, WINDOW = 10 * RATE, 4 * RATE, RATE // 10  # the big model drops words from longer stretches of fast speech
+
+
+def cut_point(x):
+    """Where to cut a talk so its first part can become text while you go on: in a pause of half a second after at least 5 s,
+    in a short pause of 0.2 s after 7 s, or else at the quietest 0.1 s in the last 4 s of a 10 s stretch. None: not yet."""
+    if len(x) >= 6 * RATE:
+        db = levels(x[:LIMIT])
+        quiet = db < np.percentile(db, 95) - 18
+        for start, n in ((50, 5), (70, 2)):  # tenths of a second
+            for i in range(start, len(db) - n + 1):
+                if quiet[i:i + n].all() and (n == 5 or len(db) >= 90):
+                    return int((i + n / 2) * WINDOW)
+    if len(x) < LIMIT:
+        return None
+    part = x[LIMIT - SEARCH:LIMIT].astype(np.float64)
+    c = np.concatenate([[0], np.cumsum(part * part)])
+    starts = np.arange(0, len(part) - WINDOW, RATE // 50)
+    return LIMIT - SEARCH + int(starts[np.argmin(c[starts + WINDOW] - c[starts])]) + WINDOW // 2
+
+
+def slower(x, factor=1.25):
+    """The same voice at the same pitch, stretched out: very fast speech becomes readable for the models."""
+    n, hop, seek = 640, 320, 160
+    win = np.hanning(n).astype(np.float32)
+    total = int(len(x) * factor)
+    out, weight = np.zeros(total + 2 * n, np.float32), np.zeros(total + 2 * n, np.float32)
+    x = np.concatenate([x, np.zeros(3 * n + seek, np.float32)])
+    before = None
+    for o in range(0, total, hop):
+        at = int(o / factor)
+        if before is not None:  # shift a little so the waves line up with the previous slice
+            low = max(0, at - seek)
+            area = x[low:at + seek + n]
+            fit = np.correlate(area, x[before + hop:before + hop + n], "valid") / np.sqrt(np.convolve(area ** 2, np.ones(n), "valid") + 1e-6)
+            at = low + int(np.argmax(fit))
+        out[o:o + n] += x[at:at + n] * win
+        weight[o:o + n] += win
+        before = at
+    return (out / np.maximum(weight, 0.1))[:total].astype(np.float32)
+
+
+def too_fast(x, text):
+    """More than 4 words per second of actual speech."""
+    db = levels(x)
+    seconds = float((db > np.percentile(db, 95) - 30).sum()) / 10
+    return seconds > 1.5 and len(text.split()) / seconds > 4
+
+
+def levels(x):
+    """dB of every tenth of a second."""
+    n = len(x) // WINDOW
+    return 20 * np.log10(np.maximum(np.sqrt((x[:n * WINDOW].reshape(n, WINDOW).astype(np.float64) ** 2).mean(1)), 1e-6)) if n else np.array([-120.0])
+
+
+def is_silent(x):
+    """Speech goes up and down, room noise stays level. A quiet microphone alone doesn't count as silence."""
+    if len(x) < RATE // 4:
+        return True
+    db = levels(x)
+    top = np.percentile(db, 95)
+    return bool(top < -75 or (top < -40 and top - np.percentile(db, 10) < 8))
+
+
+def boost(x):
+    """The models want a normal volume; laptop microphones are often quiet."""
+    peak = float(np.abs(x).max()) if len(x) else 0
+    return x * min(0.6 / peak, 100) if 0 < peak < 0.6 else x
+
+
+# ---- Devanagari in English letters, the way people type it in chats
+
+_CONS = dict(zip("कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसहळ",
+                 "k kh g gh n ch chh j jh n t th d dh n t th d dh n p ph b bh m y r l v sh sh s h l".split()))
+_NUKTA = {"क": "q", "ख": "kh", "ग": "g", "ज": "z", "ड": "d", "ढ": "dh", "फ": "f"}
+_VOWEL = {"अ": "a", "आ": "aa", "इ": "i", "ई": "i", "उ": "u", "ऊ": "u", "ऋ": "ru", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au", "ऑ": "o", "ऍ": "e", "ॲ": "a"}
+_SIGN = {"ा": "a", "ि": "i", "ी": "i", "ु": "u", "ू": "u", "ृ": "ru", "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ॉ": "o", "ॅ": "e"}
+_SPECIAL = {"है": "hai", "हैं": "hain", "में": "mein", "मैं": "main", "नहीं": "nahi", "यह": "yeh", "वह": "woh", "आहे": "aahe", "आहेत": "aahet",
+            "नाही": "nahi", "आणि": "aani", "मी": "mi", "और": "aur", "क्या": "kya", "हूँ": "hoon", "हूं": "hoon", "ज्ञ": "dny"}
+
+
+def _word_to_roman(w):
+    if w in _SPECIAL:
+        return _SPECIAL[w]
+    units = []  # [consonant, vowel, tail]; vowel "a*" is the unwritten one
+    chars = unicodedata.normalize("NFD", w)
+    for i, c in enumerate(chars):
+        if c in _CONS:
+            units.append([_CONS[c], "a*", ""])
+        elif c == "\u093c" and units:
+            before = chars[i - 1]
+            units[-1][0] = _NUKTA.get(before, units[-1][0])
+        elif c == "\u094d" and units:
+            units[-1][1] = ""
+        elif c in _SIGN and units:
+            units[-1][1] = _SIGN[c]
+        elif c in _VOWEL:
+            units.append(["", _VOWEL[c], ""])
+        elif c in "ंँ" and units:
+            units[-1][2] = "n"
+        elif c == "ः" and units:
+            units[-1][2] = "h"
+        elif "०" <= c <= "९":
+            units.append([str(ord(c) - ord("०")), "", ""])
+        else:
+            units.append([c, "", ""])
+    # Marathi writes a final "a" as a dot: दिसतं is dista, खरंच is kharach.
+    if len(units) > 1 and units[-1][1] == "a*" and units[-1][2] == "n":
+        units[-1][1:] = ["a", ""]
+    elif len(units) > 2 and w.endswith("ंच") and units[-2][1] == "a*":
+        units[-2][1:] = ["a", ""]
+    # Drop the unwritten "a" at the end, and in the middle between two sounded syllables (karanaa -> karna).
+    if len(units) > 1 and units[-1][1] == "a*" and not units[-1][2] and units[-2][1]:
+        units[-1][1] = ""
+    for i in range(len(units) - 2, 0, -1):
+        if units[i][1] == "a*" and not units[i][2] and units[i - 1][1] and units[i + 1][1] and units[i + 1][0]:
+            units[i][1] = ""
+    return "".join(a + v.replace("*", "") + t for a, v, t in units)
+
+
+def to_roman(text):
+    return re.sub(r"[\u0900-\u0963\u0966-\u097F]+", lambda m: _word_to_roman(m[0]), text).replace("।", ".")
+
+
+# ---- user's own words
+
+def apply_corrections(pairs, text):
+    """pairs: (heard, write). Whole words, any capitalisation, longer ones first."""
+    for heard, write in sorted(pairs, key=lambda p: -len(p[0])):
+        if heard.strip():
+            write = write.replace("\\n", "\n")  # so a short cue can write a whole block, such as an address
+            body = r"\s+".join(map(re.escape, heard.split()))
+            text = re.sub(rf"(?<![\w\u0900-\u097F]){body}(?![\w\u0900-\u097F])", lambda _: write, text, flags=re.I)
+    return text
+
+
+def sound_key(word):
+    """Rough sound of a word in either script, so 'पुणे' and 'Pune' match."""
+    s = _word_to_roman(word) if re.search(r"[\u0900-\u097F]", word) else word.lower()
+    for a, b in (("ph", "f"), ("ck", "k"), ("sh", "s"), ("th", "t"), ("dh", "d"), ("bh", "b"), ("gh", "g"), ("kh", "k"), ("aa", "a"), ("ee", "i"), ("oo", "u"),
+                 ("w", "v"), ("z", "j"), ("x", "ks"), ("q", "k"), ("y", "i")):
+        s = s.replace(a, b)
+    s = re.sub(r"c(?!h)", "k", s)
+    s = re.sub(r"(.)\1+", r"\1", s)
+    return re.sub(r"(?<=..[^aeiou])[ae]$", "", s)
+
+
+def _distance(a, b):
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (x != y))
+    return row[-1]
+
+
+def apply_dictionary(words, text):
+    """Names spelled the user's way. Short words must sound the same; from 7 sounds on, one may differ."""
+    entries = [(w.strip(), len(w.split()), "".join(map(sound_key, w.split()))) for w in words if w.strip()]
+    entries = [e for e in entries if len(e[2]) >= 3]
+    if not entries:
+        return text
+    tokens = list(re.finditer(r"[\w\u0900-\u097F]+", text))
+    out, pos, i = [], 0, 0
+    while i < len(tokens):
+        hit = None
+        for want, count, key in entries:
+            for n in (count + 1, count):
+                part = tokens[i:i + n]
+                if len(part) < n or (n > 1 and not re.fullmatch(r"[\w\u0900-\u097F\s-]+", text[part[0].start():part[-1].end()])):
+                    continue
+                got = "".join(sound_key(t[0]) for t in part)
+                if got[:1] == key[:1] and _distance(got, key) <= (1 if len(key) >= 7 else 0):
+                    hit = (want, n)
+                    break
+            if hit:
+                break
+        if hit:
+            out += [text[pos:tokens[i].start()], hit[0]]
+            pos = tokens[i + hit[1] - 1].end()
+            i += hit[1]
+        else:
+            i += 1
+    return "".join(out) + text[pos:]
+
+
+# ---- tidying
+
+_L, _R = r"(?<![\w\u0900-\u097F'-])", r"(?![\w\u0900-\u097F'-])"
+_NOISE = r"[Uu]+h+m*|[Uu]+m+|[Ee]rm+|[Ee]r|[Hh]m+|[Mm]m+|[Aa]+h+|अं+|अँ|आं|अम+्?म*|उम्म+|उम|उह|हम्म+|ह्म्म*|ऊं|एं|अ(?!\s+[\u0905-\u0939]" + _R + ")"
+_STUTTER = ("I|the|The|a|my|My|we|We|and|And|to|is|it|It|he|He|she|She|they|They|of|in|for|with|but|But|so|So|you|You|"
+            "मी|मैं|मला|आणि|और|पण|तर|की|कि|है|आहे|आपण|हम|मुझे|तुला|लेकिन|मतलब|म्हणजे")
+
+
+def _loose(word):
+    """A word as people might spell it: यानी, yaani and yani are the same, यांनी is not."""
+    return to_roman(word).lower().replace("aa", "a").replace("ee", "i").replace("oo", "u")
+
+
+def _leave_out(text, pattern):
+    def gone(m):
+        before, after = m[1] or "", m[3] or ""
+        if after.strip()[:1] in tuple(".?!…"):
+            return after
+        return ", " if "," in before + after and before.strip() + after.strip() != "" and before else " "
+    return re.sub(rf"(,\s*|\s+|^){_L}({pattern}){_R}(\s*[,.?!…]*)", gone, text)
+
+
+def fluent(text, extra=()):
+    """Without uh, um and अं, words said twice while thinking, and the words the user wants left out.
+    Doubled words that mean something, such as हळू हळू or कभी कभी, stay."""
+    was, extra = text, {_loose(w.strip()) for w in extra if w.strip()}
+    words = [re.escape(w) for w in set(re.findall(r"[\w\u0900-\u097F]+", text)) if _loose(w) in extra]
+    for _ in range(2):  # two fillers in a row
+        text = _leave_out(text, "|".join([_NOISE] + words))
+    text = re.sub(rf"{_L}({_STUTTER})(?:,?\s+(?i:\1){_R})+", r"\1", text)
+    text = re.sub(r"\s+([,.?!])(?=\s|$)", r"\1", re.sub(r"[ \t]+", " ", text))
+    text = re.sub(r"([.?!]),(?=\s|$)", r"\1", text).strip(" ,")
+    return text if re.search(r"[\w\u0900-\u097F]", text) else was  # a lone "hmm" was meant
+
+
+_ENGLISH = dict(zip("द दी दैट धिस दिस इज इज़ इट एंड अँड अ‍ॅण्ड टू ऑफ फॉर फ़ॉर यू विथ वी बट सो ऑन ऑर कैन विल हैव वॉट व्हॉट".split(),
+                    "the the that this this is is it and and and to of for for you with we but so on or can will have what what".split()))
+
+
+def english_words(text):
+    """An English sentence taken for Hindi comes back as "दैट द hand movement". Only fixed inside mostly English text."""
+    words = re.findall(r"[^\W\d_][\w\u0900-\u097F'\u200d]*", text)
+    others = [w for w in words if w not in _ENGLISH]
+    if sum(w.isascii() for w in others) < max(3, 0.8 * len(others)):
+        return text
+    return re.sub(_L + "(" + "|".join(sorted(_ENGLISH, key=len, reverse=True)) + ")" + _R, lambda m: _ENGLISH[m[1]], text)
+
+
+def apostrophes(text):
+    """The model sometimes writes "don t" and "it s"."""
+    text = re.sub(r"\b(don|didn|doesn|can|won|isn|aren|wasn|weren|haven|hasn|hadn|couldn|shouldn|wouldn) t\b", r"\1't", text, flags=re.I)
+    text = re.sub(r"\b(it|that|he|she|what|let|there|here|who|where|how) s\b", r"\1's", text, flags=re.I)
+    return re.sub(r"\b(I|you|we|they) (m|re|ve|ll)\b", r"\1'\2", text, flags=re.I)
+
+
+def scratched(text):
+    """"scratch that" takes back the sentence before it."""
+    return re.sub(r"(\s*)(?:[^.?!\n]|(?<=\d)\.(?=\d))*[.?!]?\s*\bscratch that\b[\s,.!]*", r"\1", text, flags=re.I)
+
+
+_SORRY = r"no,? sorry|sorry|wait,? no|no,? wait|no,? no|I mean|सॉरी|माफ करा|नाही,? नाही|नहीं,? नहीं"
+_COUNT = "one two three four five six seven eight nine ten eleven twelve एक दोन तीन चार पाच सहा सात आठ नऊ दहा दो पांच पाँच छह नौ दस".split()
+
+
+def _number(word):
+    return word[:1].isdigit() or word.lower() in _COUNT
+
+
+def corrected(text):
+    """"at 2, actually 3" -> "at 3"; "district Pune, sorry, district Latur" -> "district Latur". Only when what follows clearly
+    replaces the words before: it starts with the same word, or a number follows a number, and it is about as long."""
+    for cue in list(re.finditer(rf"[,.]?\s+{_L}({_SORRY}|actually){_R},?\s+", text, re.I))[::-1]:
+        before, after = text[:cue.start()], text[cue.end():]
+        tail = list(re.finditer(r"[^\s,]+", re.split(r"[.?!\n](?=\s|$)", before)[-1]))[-4:]
+        base = len(before) - len(re.split(r"[.?!\n](?=\s|$)", before)[-1])
+        clause = re.split(r"[,.?!\n](?:\s|$)", after)[0].split()
+        if not tail or not clause or tail[-1][0].lower() in ("am", "i'm", "so", "very", "are", "is", "was", "be", "feel", "really", "we're"):
+            continue
+        same = [i for i, t in enumerate(tail) if t[0].lower() == clause[0].lower()] if cue[1].lower() != "actually" else []
+        if not same and _number(clause[0]):
+            same = [i for i, t in enumerate(tail) if _number(t[0])]
+        if same and len(clause) <= len(tail) - same[-1] + 1:
+            text = before[:base + tail[same[-1]].start()] + after
+    return text
+
+
+_NTH = ["1|one|एक|१", "2|two|दोन|दो|२", "3|three|तीन|३", "4|four|चार|४", "5|five|पाच|पांच|पाँच|५", "6|six|सहा|छह|६", "7|seven|सात|७", "8|eight|आठ|८", "9|nine|नऊ|नौ|९"]
+
+
+def listed(text):
+    """"number one buy milk number two call Ravi" -> a numbered list."""
+    marks, at = [], 0
+    for words in _NTH:
+        m = re.compile(rf"[,.:]?\s*{_L}(?:number|point|नंबर|पॉइंट|पॉईंट)\s+(?:{words}){_R}[,.:]?\s*", re.I).search(text, at)
+        if not m:
+            break
+        marks.append(m); at = m.end()
+    if len(marks) < 2:
+        return text
+    items = [text[m.end():(marks[i + 1].start() if i + 1 < len(marks) else len(text))].strip(" ,") for i, m in enumerate(marks)]
+    items = [re.sub(r"[,\s]+(?:and|आणि|और)$", "", x) for x in items]
+    if any(len(x.split()) < 2 for x in items):
+        return text  # "flat number 1 and number 2"
+    items = [x[:1].upper() + x[1:] for x in items]
+    return (text[:marks[0].start()].rstrip() + "\n" if marks[0].start() else "") + "\n".join(f"{i}. {x}" for i, x in enumerate(items, 1))
+
+
+_LONG = [(r"can't", "cannot"), (r"won't", "will not"), (r"shan't", "shall not"), (r"let's", "let us"), (r"(do|does|did|is|are|was|were|have|has|had|could|should|would|must|need)n't", r"\1 not"),
+         (r"I'm", "I am"), (r"(I|you|we|they|who|there)'ve gotta", r"\1 have to"), (r"(you|we|they|who|there)'re", r"\1 are"), (r"(I|you|we|they|who|could|should|would)'ve", r"\1 have"),
+         (r"(I|you|he|she|it|we|they|that|there|who)'ll", r"\1 will"), (r"(it|that|he|she|there|what|who|here|where)'s(?= (?:been|got|become|gone|done|had|\w{3,}ed)\b)", r"\1 has"),
+         (r"(it|that|he|she|there|what|who|here|where)'s", r"\1 is"), (r"gonna", "going to"), (r"wanna", "want to"), (r"gotta", "have to"), (r"kinda", "somewhat"), (r"yeah|yep|yup", "yes"), (r"nope", "no"),
+         (r"pls|plz", "please"), (r"btw", "by the way"), (r"thanks(?= for\b|[.!]|$)", "thank you")]
+
+
+def formal(text):
+    """Full forms instead of short ones ("I can't" -> "I cannot"), and full stops. Only fixed replacements, so the meaning stays.
+    "Don't you think" keeps its short form: "do not you" is wrong."""
+    text = text.replace("’", "'")
+    for short, long in _LONG:
+        def full(m, long=long):
+            new = m.expand(long)
+            return new[0].upper() + new[1:] if m[0][0].isupper() else new
+        text = re.sub(rf"(?<![\w'])(?:{short})(?![\w'])" + (r"(?!\s+(?:I|you|he|she|it|we|they)\b)" if "n't" in short or short in ("can't", "won't", "shan't") else ""), full, text, flags=re.I)
+    text = re.sub(r"!+", ".", text)
+    if len(text.split()) > 3 and "\n" not in text and re.search(r"[\w\u0900-\u097F]$", text):
+        text += "."
+    return text
+
+
+def for_chat(text, style):
+    """style: "" as spoken, "formal", "light" without the last full stop, "small" also in small letters."""
+    if style == "formal":
+        return formal(text)
+    if style and text.endswith((".", "।")) and not text.endswith(".."):
+        text = text[:-1]
+    return text.lower() if style == "small" else text
+
+
+def join(texts):
+    """Pieces cut at a pause: a pause isn't the end of a sentence unless the next piece looks like a new one."""
+    out = ""
+    for t in filter(None, texts):
+        if out.endswith(".") and not re.match(r"[A-Z0-9]", t):
+            out = out[:-1]
+        out += (" " if out else "") + t
+    return out
+
+_SPOKEN = [(r"new paragraph|नया पैराग्राफ|नवीन परिच्छेद|नवा परिच्छेद", "\n\n"), (r"new line|next line|नई लाइन|नयी लाइन|नवीन ओळ|नवी ओळ|नई line|नवीन line", "\n"),
+           (r"question mark|प्रश्न चिन्ह|प्रश्नचिन्ह", "?"), (r"exclamation mark", "!"), (r"full stop|पूर्ण विराम|पूर्णविराम|फुल स्टॉप", "."),
+           (r"comma|कॉमा|अल्प विराम|स्वल्पविराम|अल्पविराम", ",")]
+
+
+def spoken_marks(text):
+    """The models write no punctuation, so it can be said: "comma", "full stop", "question mark", "new line"."""
+    for words, mark in _SPOKEN:
+        text = re.sub(rf"\s*(?<![\w\u0900-\u097F])(?:{words})(?![\w\u0900-\u097F])\s*", mark if "\n" in mark else mark + " ", text, flags=re.I)
+    return re.sub(r" *\n *", lambda m: m[0].strip(" "), text).strip(" ")
+
+
+_ENTER = r"(?:enter|एंटर|इंटर|एन्टर|एण्टर)"
+_SEND = re.compile(rf"(?:^|[\s,.;।]+)(?:(?:press|hit|प्रेस|हिट)\s+(?:the\s+)?{_ENTER}(?:\s+(?:key|करो|कर|करा))?|{_ENTER}\s+(?:press|प्रेस|दबाओ|दबाएं|दबा दो|दाबा|दाब)(?:\s+(?:करो|कर|करा))?)[\s.!।]*$", re.I)
+
+
+def enter_said(text):
+    """"I'm coming press enter" -> ("I'm coming", True). Only at the very end."""
+    m = _SEND.search(text)
+    return (text[:m.start()].rstrip(), True) if m else (text, False)
+
+
+def capitals(text):
+    """Capital letter at the start of English sentences, and for "I"."""
+    text = re.sub(r"(?<![\w'])i(?=$|[\s,.?!']|'(?:m|ve|ll|d)\b)", "I", text)
+    return re.sub(r"(^|[.!?]\s+|\n)([a-z])", lambda m: m[1] + m[2].upper(), text)
+
+
+def tidy(text, corrections=(), dictionary=(), roman=False, marks=True, clean=True, leave_out=()):
+    text = re.sub(r"\[?\bREDACTED\b\]?\.?", "", text)  # the big model's word for noise
+    text = english_words(text)
+    text = apostrophes(re.sub(r"[ \t]+", " ", text).strip())
+    if clean:
+        text = listed(corrected(scratched(fluent(text, leave_out))))
+    if marks:
+        text = spoken_marks(text)
+    if roman:
+        text = to_roman(text)
+    text = capitals(text)
+    return apply_corrections(corrections, apply_dictionary(dictionary, text))

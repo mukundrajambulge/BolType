@@ -1,0 +1,27 @@
+# the address and key path of your own server
+server.json
+client_secret*.json
+drive.json
+*.pem
+*.key
+*_perm
+# big files; install.py downloads the small speech models (64 MB)
+models/*/
+*.gguf
+*.onnx
+*.tgz
+# this PC only
+.venv/
+__pycache__/
+*.pyc
+*.log
+*.ico
+.env
+settings.json
+history.json
+notes.json
+all_notes.json
+stats.json
+add.json
+meetings/
+voice.dat

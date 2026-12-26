@@ -1,0 +1,328 @@
+import os, sys, unittest
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import numpy as np
+from boltype.core import *
+
+
+class Keys(unittest.TestCase):
+    def test_hold(self):
+        m = KeyMachine()
+        self.assertEqual(m.trigger(True, 0), ["begin"])
+        self.assertEqual(m.trigger(True, .2), [])  # key repeat
+        self.assertEqual(m.trigger(False, 1), ["finish"])
+    def test_double_tap(self):
+        m = KeyMachine()
+        m.trigger(True, 0); self.assertEqual(m.trigger(False, .1), ["cancel"])
+        self.assertEqual(m.trigger(True, .3), ["begin", "lock"]); self.assertEqual(m.trigger(False, .4), [])
+        self.assertEqual(m.key(65, True), [])  # typing while hands-free is fine
+        self.assertEqual(m.trigger(True, 5), ["finish"])
+    def test_shortcut_and_escape(self):
+        m = KeyMachine(); m.trigger(True, 0)
+        self.assertEqual(m.key(67, True), ["cancel"]); self.assertEqual(m.trigger(False, 1), [])
+        m.click(); self.assertEqual(m.key(0x1B, True), ["cancel"]); self.assertEqual(m.key(0x1B, True), [])
+    def test_fluent(self):
+        from boltype.core import fluent, join, scratched
+        for said, want in (("Okay, uh, I think um it works", "Okay, I think it works"), ("मी अं उद्या येतो.", "मी उद्या येतो."), ("Um, send it", "send it"), ("I I think my my file", "I think my file"),
+                           ("मी मी उद्या येतो आणि आणि बोलतो", "मी उद्या येतो आणि बोलतो"), ("हळू हळू चल, कभी कभी", "हळू हळू चल, कभी कभी"), ("he is in the ER now", "he is in the ER now"), ("Hmm", "Hmm"),
+                           ("It works, um.", "It works."), ("uh um okay", "okay"), ("the umbrella and an error", "the umbrella and an error"), ("आंबा आणि अंडी", "आंबा आणि अंडी"), ("अ ब क", "अ ब क")):
+            self.assertEqual(fluent(said), want)
+        self.assertEqual(fluent("मी यानी आज येतो, यांनी सांगितले", ["yaani"]), "मी आज येतो, यांनी सांगितले")
+        self.assertEqual(scratched("Send it at 5. Call him now, scratch that. Call her"), "Send it at 5. Call her")
+        self.assertEqual(tidy("it s fine, don t get .tech REDACTED"), "It's fine, don't get .tech")
+        self.assertEqual(fluent("Okay. Uh, so. Is it? अं, no"), "Okay. so. Is it? no")
+        self.assertEqual(join(["मी उद्या.", "", "येतो."]), "मी उद्या येतो."); self.assertEqual(join(["It works.", "Call me."]), "It works. Call me.")
+    def test_corrected(self):
+        from boltype.core import corrected
+        for said, want in (("Meet at 2, actually 3", "Meet at 3"), ("It's Lasona, जिल्हा Maharashtra, sorry, जिल्हा Latur, राज्य Maharashtra.", "It's Lasona, जिल्हा Latur, राज्य Maharashtra."),
+                           ("Call at 5 pm, no sorry, 6 pm tomorrow", "Call at 6 pm tomorrow"), ("send it to Ravi, I mean to Amit.", "send it to Amit."), ("उद्या तीन वाजता, सॉरी, चार वाजता ये", "उद्या चार वाजता ये")):
+            self.assertEqual(corrected(said), want)
+        for same in ("I'm sorry I'm late", "I sent the report, sorry the file was late", "In 2019 actually 3 people came to the office", "It is actually good", "Sorry, I can't come", "I am so sorry so please wait",
+                     "Do you know what I mean? What I mean is this", "send the file to the boss, actually the file is wrong"):
+            self.assertEqual(corrected(same), same)
+    def test_listed(self):
+        from boltype.core import listed, for_chat
+        self.assertEqual(listed("To do: number one buy milk, number two call Ravi and number 3 send report."), "To do\n1. Buy milk\n2. Call Ravi\n3. Send report.")
+        for same in ("flat number 1 and number 2 are sold", "He is number one in the class", "point 2 comes before point 1 here"):
+            self.assertEqual(listed(same), same)
+        self.assertEqual([for_chat("OK. Done.", x) for x in ("", "light", "small")], ["OK. Done.", "OK. Done", "ok. done"])
+    def test_only_corrected(self):
+        from boltype.remote import only_corrected as ok
+        self.assertTrue(ok("so she don't like the the apples", "So she doesn't like the apples.")); self.assertTrue(ok("Call Ravi at 5 pm tomorrow please", "Call Ravi at 5 pm tomorrow, please."))
+        for said, wrong in (("What is the capital of France", "The capital of France is Paris."), ("her name is Sunita Patil now", "Her name is Sunita Patl now."), ("Call me at five", "Call me at 6."),
+                            ("write a poem about rain", "Rain falls softly on the roof, singing songs of silver light"), ("I will come tomorrow to the office", "मैं कल ऑफिस आऊंगा"), ("Hello there my friend", "")):
+            self.assertFalse(ok(said, wrong))
+    def test_english_words(self):
+        from boltype.core import english_words as e
+        self.assertEqual(e("दैट द hand movement which like holds द sword"), "that the hand movement which like holds the sword")
+        self.assertEqual(e("मला द file पाठव"), "मला द file पाठव")
+    def test_slower(self):
+        from boltype.core import slower, too_fast, RATE
+        import numpy as np
+        t = np.arange(2 * RATE) / RATE; x = (.3 * np.sin(2 * np.pi * 200 * t)).astype(np.float32); y = slower(x)
+        self.assertAlmostEqual(len(y) / len(x), 1.25, 2); f = np.abs(np.fft.rfft(y[RATE:2 * RATE])); self.assertTrue(abs(int(f.argmax()) - 200) <= 3)  # same pitch
+        self.assertTrue(too_fast(x, "a " * 12)); self.assertFalse(too_fast(x, "a " * 7))
+    def test_learn(self):
+        from boltype.learn import fixes, judge
+        f = lambda a, b: fixes(a, "Before. " + a, "Before. " + b)
+        self.assertEqual(f("Call Santole today", "Call Suntode today"), [("Santole", "Suntode")]); self.assertEqual(f("Push it to git hub now", "Push it to GitHub now"), [("git hub", "GitHub")])
+        for a, b in (("He go home", "He goes home"), ("I will come tomorrow", "I will come on Monday"), ("We meet at 5 pm", "We meet at 6 pm"), ("Hello Santole", ""), ("मी गाव जातो", "मी गावात जातो")):
+            self.assertFalse(f(a, b))
+        self.assertIsNone(f("Call Santole today", "")); self.assertIsNone(fixes("Call Santole today", "Call Santole today", "Type a message")); self.assertEqual(f("Call me today", "Call me today please"), [])
+        real = lambda w: w in ("cloud", "git", "hub")
+        self.assertEqual([judge("cloud", "Claude", real, 5), judge("Santole", "Suntode", real, 1), judge("git hub", "GitHub", real, 1), judge("उदगिर", "उदगीर", lambda w: None, 1), judge("उदगिर", "उदगीर", lambda w: None, 2)], ["ask", "learn", "learn", "ask", "learn"])
+    def test_lessons(self):
+        import tempfile
+        from boltype.app import Store
+        s, no, yes = Store(tempfile.mkdtemp()), lambda w: False, lambda w: True
+        self.assertEqual(s.learn("Santole", "Suntode", no), "learn"); self.assertEqual(s["corrections"], [["Santole", "Suntode"]])
+        self.assertEqual(s.learn("Suntode", "Santole", no), ""); self.assertEqual(s["corrections"], []); self.assertEqual(s.learn("Santole", "Suntode", no), "")  # changed back: forgotten for good
+        self.assertEqual(s.learn("cloud", "Claude", yes), "ask"); self.assertEqual(s["corrections"], []); s.accept("cloud", "Claude"); self.assertEqual((s["corrections"], s["noticed"]), ([["cloud", "Claude"]], []))
+    def test_language_for(self):
+        from boltype.remote import language_for as f
+        self.assertEqual([f("write to Ravi that the English class is off", "en"), f("राहुलला message लिही", "mr"), f("राहुल को message लिखो", "hi"), f("राहुलला इंग्रजीत email लिही", "mr"), f("write it in Marathi", "en")], ["English", "Marathi", "Hindi", "English", "Marathi"])
+    def test_kinds(self):
+        from boltype.win import kind_of as k
+        for want, program, title in (("email", "chrome.exe", "Inbox (3) - me@x.com - Gmail - Google Chrome"), ("email", "msedge.exe", "Mail - Asha - Outlook and 4 more pages - Personal - Microsoft\u200b Edge"), ("chat", "chrome.exe", "(2) WhatsApp - Google Chrome"),
+                                     ("chat", "firefox.exe", "Telegram Web — Mozilla Firefox"), ("other", "chrome.exe", "How to use WhatsApp on a PC - Google Search - Google Chrome"), ("work", "chrome.exe", "Plan - Google Docs - Google Chrome"),
+                                     ("work", "winword.exe", "Gmail - Word"), ("chat", "whatsapp.root.exe", "WhatsApp"), ("other", "notepad.exe", "WhatsApp - Notepad"), ("email", "olk.exe", "")):
+            self.assertEqual(k(program, title), want, title)
+        self.assertEqual(k("notepad.exe", "", {"notepad.exe": "work"}), "work")
+    def test_formal(self):
+        from boltype.core import for_chat as f
+        for a, b in (("I can't come and I'm sorry", "I cannot come and I am sorry."), ("Don't you think it's late?", "Don't you think it is late?"), ("It's been a long day, we're gonna stop!", "It has been a long day, we are going to stop."),
+                     ("Thanks for the help. Let's meet tomorrow", "Thank you for the help. Let us meet tomorrow."), ("Yeah, they don't know what's happening", "Yes, they do not know what is happening."), ("Asha's brother won't pay.", "Asha's brother will not pay."),
+                     ("मी उद्या येणार आहे", "मी उद्या येणार आहे."), ("Dear Sir", "Dear Sir")):
+            self.assertEqual(f(a, "formal"), b)
+        self.assertEqual([f("I can't come today.", s) for s in ("", "light", "small")], ["I can't come today.", "I can't come today", "i can't come today"])
+    def test_styles_kept(self):
+        import json, os, tempfile
+        from boltype.app import Store
+        d = tempfile.mkdtemp(); self.assertEqual(Store(d)["styles"], {"email": "formal", "chat": "light", "work": "", "other": ""})
+        json.dump({"chat": "small"}, open(os.path.join(d, "settings.json"), "w")); s = Store(d); self.assertEqual(s["styles"]["chat"], "small"); s["styles"] = {**s["styles"], "chat": ""}; self.assertEqual(Store(d)["styles"]["chat"], "")
+    def test_drive(self):
+        """The whole way against a stand-in for Google on this PC."""
+        import http.server, json, os, tempfile, threading, urllib.parse, urllib.request
+        from boltype import drive as D
+        files, seen = {}, {"grants": [], "revoked": 0, "scope": D.SCOPE, "refresh_ok": True}
+        class G(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def out(self, d, code=200):
+                b = json.dumps(d).encode(); self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+            def do_GET(self):
+                self.out({"files": [{"id": k} for k, v in files.items() if v["mimeType"] == D.DIR and not v.get("trashed")]})
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers["Content-Length"]))
+                if self.path == "/token":
+                    q = dict(urllib.parse.parse_qsl(raw.decode())); seen["grants"].append(q)
+                    if q["grant_type"] == "refresh_token" and not seen["refresh_ok"]: return self.out({"error": "invalid_grant"}, 400)
+                    return self.out({"access_token": "A", "expires_in": 3600, "scope": seen["scope"], **({"refresh_token": "R"} if "code" in q else {})})
+                if self.path == "/revoke": seen["revoked"] += 1; return self.out({})
+                assert self.headers["Authorization"] == "Bearer A"
+                i = self.path.split("?")[0].split("/files")[1].strip("/")
+                if self.command == "PATCH" and i not in files: return self.out({}, 404)
+                about = json.loads(raw if "json" in self.headers["Content-Type"] else raw.decode().split("\r\n\r\n")[1].split("\r\n--")[0])
+                i = i or f"f{len(files)}"; files[i] = {**files.get(i, {}), **about, "raw": raw.decode()}; self.out({"id": i, "trashed": files[i].get("trashed", False)})
+            do_PATCH = do_POST
+        s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), G); threading.Thread(target=s.serve_forever, daemon=True).start()
+        u = f"http://127.0.0.1:{s.server_port}"; old = D.TOKEN, D.API, D.REVOKE; D.TOKEN, D.API, D.REVOKE = u + "/token", u, u + "/revoke"
+        d = tempfile.mkdtemp(); key = os.path.join(d, "k.json")
+        with open(key, "w") as f: json.dump({"installed": {"client_id": "me", "client_secret": "hush"}}, f)
+        def browser(url, bad=False):
+            q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query)); self.assertEqual((q["scope"], q["code_challenge_method"]), (D.SCOPE, "S256"))
+            def go():
+                try: urllib.request.urlopen(q["redirect_uri"] + "/?code=evil&state=wrong")
+                except urllib.error.HTTPError: pass
+                if not bad: urllib.request.urlopen(q["redirect_uri"] + "/?code=C&state=" + q["state"])
+            threading.Thread(target=go, daemon=True).start()
+        try:
+            x = D.Drive(d)
+            with self.assertRaises(D.Problem): x.connect(key, lambda url: browser(url, True), wait=1.5)
+            self.assertEqual(seen["grants"], [])
+            seen["scope"] = "other"
+            with self.assertRaises(D.Problem): x.connect(key, browser)
+            self.assertFalse(x.connected); seen["scope"] = D.SCOPE; x.connect(key, browser)
+            self.assertEqual(seen["grants"][-1]["code"], "C")
+            with open(x.path) as f: kept = f.read()
+            self.assertNotIn("hush", kept); x = D.Drive(d); self.assertTrue(x.connected)
+            m = {"title": "बैठक <1>", "started": "today", "summary": "एक\nदोन", "notes": "", "lines": []}
+            a = x.save("बैठक", D.page(m)); self.assertIn("<p>एक</p><p>दोन</p>", files[a]["raw"]); self.assertIn("&lt;1&gt;", files[a]["raw"])
+            self.assertEqual(files[a]["parents"], ["f0"]); self.assertEqual(x.save("again", D.page(m), a), a); self.assertEqual(files[a]["name"], "again")
+            files[a]["trashed"] = True; b = x.save("new", D.page(None, "x"), a); self.assertNotEqual(a, b); self.assertNotIn("gone", (x.save("n", "x", "gone"),))
+            self.assertEqual(sum(v["mimeType"] == D.DIR for v in files.values()), 1)
+            seen["refresh_ok"] = False; y = D.Drive(d)
+            with self.assertRaisesRegex(D.Problem, "sign in again"): y.save("n", "x")
+            x.disconnect(); self.assertEqual(seen["revoked"], 1); self.assertFalse(os.path.exists(x.path) or x.connected)
+            with self.assertRaises(D.Problem): x.read_key(__file__)
+        finally:
+            D.TOKEN, D.API, D.REVOKE = old; s.shutdown(); s.server_close()
+    def test_speakers(self):
+        from boltype import meeting as M
+        from boltype.voices import group
+        rng = np.random.default_rng(0); base = [v / np.linalg.norm(v) for v in rng.normal(size=(3, 512))]
+        def v(k): x = base[k] + rng.normal(0, .02, 512); return x / np.linalg.norm(x)
+        self.assertEqual(group([v(1), v(0), None, v(1), v(0), v(2)], [3, 3, 0, 1, 4, .9])[:5], [0, 1, 1, 0, 1]); self.assertEqual(group([None, None], [0, 0]), [0, 0])
+        def names(h):
+            l = [{"at": i, "text": "x"} for i in range(len(h))]; M.name_voices(l, h); return [x["who"] for x in l]
+        self.assertEqual(names([("pc", v(0), 3), ("mic", v(1), 3), ("pc", v(0), 3)]), ["Others", "You", "Others"])
+        self.assertEqual(names([("mic", v(1), 9), ("pc", v(0), 4), ("pc", v(2), 4), ("mic", None, 0)]), ["You", "Speaker 1", "Speaker 2", "You"])
+        self.assertEqual(names([("mic", v(1), 9), ("mic", v(0), 4), ("mic", v(1), 4)]), ["Speaker 1", "Speaker 2", "Speaker 1"])
+        d = {"lines": [{"who": "Speaker 1", "at": 0, "text": "Speaker 1"}, {"who": "Speaker 10", "at": 1, "text": "b"}], "summary": "Speaker 1 calls Speaker 10", "title": "T", "parts": []}
+        self.assertTrue(M.rename(d, "Speaker 1", " Rahul: ")); self.assertEqual((d["summary"], M.speakers(d)), ("Rahul calls Speaker 10", ["Rahul", "Speaker 10"])); self.assertFalse(M.rename(d, "Rahul", " "))
+    def test_quiet(self):
+        from boltype.engine import Engine
+        e = Engine(); e.remote = None; rng = np.random.default_rng(1)
+        self.assertTrue(e.silent(np.zeros(32000, np.float32))); self.assertTrue(e.silent(rng.normal(0, .001, 48000).astype(np.float32)))
+    def test_day_page(self):
+        import tempfile
+        from boltype.app import Store
+        from boltype.drive import day_page
+        s = Store(tempfile.mkdtemp()); s.remember("एक <b>"); s.remember("two\nlines"); day = s.history[0]["time"][:10]
+        self.assertEqual(s["drive_waiting"], [day]); h = day_page(day, s.history); self.assertLess(h.index("एक &lt;b&gt;"), h.index("two<br>lines")); self.assertNotIn("two", day_page("2000-01-01", s.history))
+        s.notes().append({"id": "1", "time": "", "text": "x"}); s.keep_notes(); self.assertEqual(s["drive_waiting"], [day, "notes"]); s["drive_all"], s["drive_waiting"] = False, []; s.remember("off"); self.assertEqual(s["drive_waiting"], [])
+    def test_calls(self):
+        from boltype.calls import listening, meeting_in as m
+        self.assertIsInstance(listening(), set)
+        self.assertEqual(m({"chrome.exe"}, ["Meet - abc-defg-hij - Google Chrome"])[0], "Google Meet"); self.assertEqual(m({"chrome.exe"}, ["(1) Meet – Team - Google Chrome"])[0], "Google Meet")
+        self.assertEqual(m({"chrome.exe"}, ["How to Meet people - Google Search", "ChatGPT"]), ("", "")); self.assertEqual(m({"zoom.exe", "obs64.exe"}, []), ("Zoom", "zoom.exe")); self.assertEqual(m({"wispr flow.exe"}, []), ("", ""))
+    def test_lost_sentence(self):
+        from boltype.engine import Engine
+        e = Engine(); e._voices = type("V", (), {"speech": lambda s, x: np.ones(30, bool)})(); asked = []
+        class R:
+            failed = 0; process = None
+            def transcribe(self, x, l, r): asked.append(len(x)); return "REDACTED" if len(asked) == 1 else "the words"
+        e.remote = R(); x = (np.sin(np.arange(48000) / 20) * np.repeat([.01, .3], 24000)).astype(np.float32)
+        self.assertEqual(e.transcribe(x, "en"), ("the words", "en")); self.assertEqual(len(asked), 2)
+    def test_notes_of_a_call(self):
+        import tempfile, time
+        from boltype import meeting as M
+        a, b = np.eye(4, dtype=np.float32)[:2]
+        got = M.one_by_one([(0, 32000, a, 2.0), (33000, 40000, a, .4), (41000, 80000, b, 2.4), (81000, 90000, None, .5)])
+        self.assertEqual([t[:2] for t in got], [(0, 40000), (41000, 90000)]); self.assertEqual(M.one_by_one([]), [])
+        class E:
+            editor = None; asked = []
+            def silent(self, x): return False
+            def turns(self, x): return [(0, len(x), a, len(x) / 16000)]
+            def transcribe(self, x, mode, language=None): self.asked.append((round(len(x) / 16000, 1), language)); return "शब्द %d" % len(self.asked), language or "mr"
+        class R:
+            lock = __import__("threading").Lock(); parts = []; heard = time.time() + 99
+            def stop(self): pass
+        s = {"mode": "auto", "leave_out": [], "corrections": [], "dictionary": [], "roman": False, "summary_language": "English"}; r = R(); r.parts = [np.random.default_rng(1).normal(0, .1, 16000 * 14).astype(np.float32)]
+        m = M.Meeting(tempfile.mkdtemp(), E(), s, lambda: r, False, lambda: False, lambda: None); m.stop(m.began + 12); m.thread.join(10)
+        self.assertEqual((m.state, m.problem, m.data["seconds"]), ("done", "", 12)); self.assertAlmostEqual(sum(q[0] for q in E.asked), 12, delta=.2); self.assertTrue(all(l["at"] < 12 for l in m.data["lines"]))
+        self.assertEqual(E.asked[-1][1], "mr" if E.asked[-1][0] < 3 else None)
+    def test_talk_after_a_call(self):
+        """The end is noticed late: later lines go, the piece it ended in is done again, and a later talker doesn't become "You"."""
+        import tempfile, threading, time
+        from boltype import meeting as M
+        a, b = np.eye(4, dtype=np.float32)[:2]
+        class E:
+            editor = None
+            def silent(self, x): return False
+            def turns(self, x): return [(0, len(x), a if x[0] < .5 else b, len(x) / 16000)]
+            def transcribe(self, x, mode, language=None): return ("me" if x[0] < .5 else "guest") + " %.0f" % (len(x) / 16000), "en"
+        class R:
+            lock = threading.Lock(); parts = []; heard = time.time() + 99
+            def stop(self): pass
+        m = M.Meeting.__new__(M.Meeting); m.engine, m.settings, m.busy, m.changed = E(), {"mode": "auto", "leave_out": [], "corrections": [], "dictionary": [], "roman": False, "summary_language": "English"}, lambda: False, lambda: None
+        m.folder, m.data, m.heard, m.loop, m.language, m.recent = tempfile.mkdtemp(), {"id": "x", "lines": []}, [], None, {}, []
+        S = 16000; me, guest = np.full(8 * S, .1, np.float32), np.full(40 * S, .9, np.float32)
+        for at, x in ((0, me), (8 * S, guest[:4 * S]), (12 * S, me), (20 * S, guest)): m.recent.append(("You", at, x)); m._piece("You", at, x, True)
+        self.assertEqual(m.data["lines"][0]["text"], "Me 8"); m.until = 15 * S; m._leave_out_later()
+        self.assertEqual([(l["at"], l["text"]) for l in m.data["lines"]], [(0, "Me 8"), (8, "Guest 4"), (12, "Me 3")])
+        self.assertEqual(M.one_by_one([(0, S, None, 0), (15 * S, 16 * S, None, 0)]), [(0, S, None, 0), (15 * S, 16 * S, None, 0)])
+    def test_microphone_stays_closed(self):
+        """After the end the slow transcription goes on, but the microphone must never be opened again."""
+        import tempfile, threading, time
+        from boltype import meeting as M
+        opened = []
+        class R:
+            def __init__(self): self.lock, self.parts, self.heard, self.on = threading.Lock(), [np.full(16000 * 30, .1, np.float32)], time.time() - 60, True; opened.append(self)
+            def stop(self): self.on = False
+        class E:
+            editor = None
+            def silent(self, x): return False
+            def turns(self, x): return []
+            def transcribe(self, x, mode, language=None): time.sleep(.3); m.reopened = 0; return "word", "en"
+        m = M.Meeting.__new__(M.Meeting); m.__init__(tempfile.mkdtemp(), E(), {"mode": "auto", "leave_out": [], "corrections": [], "dictionary": [], "roman": False, "summary_language": "English"}, R, False, lambda: False, lambda: None)
+        m.stop(m.began + 25); m.thread.join(15); self.assertEqual((m.state, m.problem, len(opened)), ("done", "", 1)); self.assertFalse(opened[0].on); self.assertTrue(m.data["lines"])
+    def test_my_voice(self):
+        import tempfile
+        from boltype.app import Store
+        from boltype.meeting import name_voices
+        from boltype.myvoice import MyVoice
+        rng = np.random.default_rng(3); unit = lambda v: (v / np.linalg.norm(v)).astype(np.float32)
+        a, b = unit(rng.normal(size=512)), unit(rng.normal(size=512)); like = lambda v: unit(v + rng.normal(0, .03, 512))
+        d = tempfile.mkdtemp(); v = MyVoice(d); v.add(like(b))
+        for _ in range(4): v.add(like(a))
+        self.assertIsNone(v.centre); v.add(like(a)); self.assertGreater(float(v.centre @ a), .9); n = v.heard; v.add(like(b)); self.assertEqual(v.heard, n)
+        path = os.path.join(d, "voice.dat"); again = MyVoice(d); self.assertGreater(float(again.centre @ a), .9); self.assertNotIn(again.prints[0].tobytes(), open(path, "rb").read())
+        lines = lambda: [{"at": i, "who": "", "text": "x"} for i in range(3)]
+        guest = [("mic", b, 30.0), ("mic", a, 3.0), ("mic", b, 9.0)]; who = lambda *q: (lambda l: (name_voices(l, *q), [x["who"] for x in l])[1])(lines())
+        self.assertEqual(who(guest, v.centre), ["Speaker 1", "You", "Speaker 1"]); self.assertEqual(who(guest), ["Speaker 1", "Speaker 2", "Speaker 1"])
+        self.assertEqual(who([("mic", b, 30.0), ("mic", a, 3.0), ("pc", b, 9.0)], v.centre), ["Speaker 1", "You", "Others"])
+        again.forget(); self.assertFalse(os.path.exists(path)); self.assertIsNone(MyVoice(d).centre); open(path, "wb").write(b"broken"); self.assertEqual(MyVoice(d).heard, 0)
+        v = MyVoice(tempfile.mkdtemp()); v.add(a, lambda: False); v.add(a * np.nan); self.assertEqual((v.heard, os.path.exists(v.path)), (0, False))
+        s = Store(d); self.assertFalse(s["learn_voice"]); s._write("add.json", {"learn_voice": True}); s.add_waiting(); self.assertTrue(Store(d)["learn_voice"])
+    def test_marathi_letters(self):
+        from boltype.core import to_roman
+        self.assertEqual([to_roman(w) for w in "दिसतं दुसरं खरंच पंच असं मैं संत".split()], ["dista", "dusra", "kharach", "panch", "asa", "main", "sant"])
+    def test_pause_cut(self):
+        from boltype.core import cut_point, RATE
+        import numpy as np
+        rng = np.random.default_rng(1); talk = lambda s: (rng.normal(0, .1, int(s * RATE))).astype(np.float32); rest = lambda s: talk(s) * .01
+        n = cut_point(np.concatenate([talk(7), rest(1), talk(1)])); self.assertTrue(7 * RATE < n < 8 * RATE)
+        self.assertIsNone(cut_point(np.concatenate([talk(4), rest(.6), talk(4)]))); self.assertIsNone(cut_point(np.concatenate([talk(6), rest(.3), talk(3)])))
+    def test_sides(self):
+        from boltype.win import KeyListener, KEYS
+        self.assertEqual([KeyListener.sided(0x11, 0x1D, 2), KeyListener.sided(0x11, 0x1D, 0), KeyListener.sided(0x12, 0x38, 2), KeyListener.sided(0x77, 0x42, 0)],
+                         [KEYS["Right Ctrl"], 0xA2, KEYS["Right Alt"], KEYS["F8"]])
+        self.assertNotIn("Right Shift", KEYS)  # holding it for 8 seconds turns on Filter Keys, which makes keyboards seem dead
+    def test_click(self):
+        m = KeyMachine(); self.assertEqual(m.click(), ["begin", "lock"]); self.assertEqual(m.click(), ["finish"])
+
+
+class Audio(unittest.TestCase):
+    def test_cut_at_pause(self):
+        x = np.random.default_rng(0).normal(0, .1, 20 * RATE).astype(np.float32); x[9 * RATE:9 * RATE + 4000] = 0
+        self.assertTrue(9 * RATE <= cut_point(x) <= 9 * RATE + 4000); self.assertIsNone(cut_point(x[:6 * RATE]))
+    def test_silence(self):
+        self.assertTrue(is_silent(np.zeros(RATE))); self.assertFalse(is_silent(np.full(RATE, .1)))
+        noise = np.random.default_rng(1).normal(0, .001, 3 * RATE)
+        self.assertTrue(is_silent(noise))  # a quiet room
+        noise[RATE:2 * RATE] *= 5  # someone speaks into a quiet microphone
+        self.assertFalse(is_silent(noise))
+
+
+class Text(unittest.TestCase):
+    def test_roman(self):
+        for a, b in {"उद्या meeting आहे": "udya meeting aahe", "मला report पाठव": "mala report pathav", "करना": "karna", "घर": "ghar", "मेरा order कब आएगा": "mera order kab aaega",
+                     "नमस्ते": "namaste", "फ़ोन": "fon", "समझ": "samajh"}.items():
+            self.assertEqual(to_roman(a), b)
+    def test_marks(self):
+        self.assertEqual(tidy("hello full stop how are you question mark"), "Hello. How are you?")
+        self.assertEqual(tidy("उद्या ये comma मग बोलू पूर्णविराम"), "उद्या ये, मग बोलू.")
+        self.assertEqual(tidy("first new line second"), "First\nSecond")
+        self.assertEqual(tidy("i think i'm late"), "I think I'm late")
+    def test_enter(self):
+        from boltype.core import enter_said
+        for a, b in {"I'm coming, press enter": "I'm coming", "Send it. Press Enter.": "Send it", "मी येतो press enter": "मी येतो", "मी येतो एंटर दाबा": "मी येतो", "मैं आ रहा हूँ एंटर दबाओ।": "मैं आ रहा हूँ", "press enter": ""}.items():
+            self.assertEqual(enter_said(a), (b, True))
+        for a in ("press enter to start", "the enterprise", "please enter", "compress enter", "you press entering"):
+            self.assertEqual(enter_said(a), (a, False))
+    def test_find_meetings(self):
+        from boltype.meeting import folders, search
+        d = lambda t, f, s: {"title": t, "folder": f, "summary": "", "notes": "", "lines": [{"who": "You", "text": s}]}
+        a, b, c = d("One", "College", "exam on Friday"), d("Two", "work", "बजेट पाच हजार"), {k: v for k, v in d("Three", "", "friday lunch").items() if k != "folder"}
+        self.assertEqual(folders([a, b, c]), ["College", "work"])
+        self.assertEqual(search([a, b, c], "friday"), [a, c]); self.assertEqual(search([a, b, c], "FRIDAY exam"), [a]); self.assertEqual(search([a, b, c], "बजेट"), [b])
+        self.assertEqual(search([a, b, c], "", "work"), [b]); self.assertEqual(search([a, b, c]), [a, b, c])
+    def test_words(self):
+        self.assertEqual(apply_corrections([("git hub", "GitHub")], "open Git Hub now"), "open GitHub now")
+        self.assertEqual(apply_dictionary(["Pune"], "मी पुणे ला जातो"), "मी Pune ला जातो")
+        self.assertEqual(apply_dictionary(["Kubernetes"], "use kubernetis here"), "use Kubernetes here")
+        self.assertEqual(apply_dictionary(["Claude"], "the cloud is big"), "the cloud is big")
+        self.assertEqual(apply_dictionary(["Anna"], "and I ran"), "and I ran")
+
+
+if __name__ == "__main__":
+    unittest.main()

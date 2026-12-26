@@ -1,0 +1,59 @@
+# BolType
+
+Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed into the app you are using. Windows only.
+
+- Tap Right Ctrl twice to keep listening hands-free, once to stop. Esc throws it away.
+- Right-click the pill or the tray icon to change the language or open the settings.
+- "uh", "um", "अं" and stuttered words are left out. More words to leave out: Dictionary. "scratch that" removes the last sentence.
+- "at 2, actually 3" writes "at 3". "number one ... number two ..." writes a numbered list.
+- Ctrl+Alt+Z types the last dictation again.
+- **Your voice:** if you switch it on (Meetings page), BolType learns your voice from your dictations and marks you as "You" in call notes. Only numbers are kept, encrypted, on this PC; one button deletes them.
+- **Calls:** notes start and stop by themselves with a Google Meet, Zoom, Teams or other call; Meetings page to change that. BolType only asks Windows which program uses the microphone.
+- **Meetings:** Ctrl+Alt+N starts and stops note taking in any app. It writes down your microphone and what the PC plays, live, then makes a title, summary, decisions and to-do list. You can add your own notes, ask questions about it, copy it or save it as a file.
+- Notes can go to your own Telegram chat (through your bot on the server, `server/send.py`) or as a copy into a folder, for example one that Google Drive syncs.
+- Or into the folder "BolType notes" in your own Google Drive (`boltype/drive.py`): install Google's Drive app, sign in there, and press Connect Google Drive on the Meetings page. Without that app you can connect with your own Google key instead.
+- **Speakers:** notes tell the voices apart (You, Speaker 1, Speaker 2); press a name on the Meetings page to change it. Voice prints are never saved.
+- **Quiet speech:** a small voice model decides whether somebody speaks when it is about as soft as the room.
+- With Google Drive connected, everything you dictate also goes there, one document per day, and the Notes page as another. Switch it off on the Meetings page.
+- **Snippets:** say a short phrase, a whole text is typed. **Rewrite:** select text and press Ctrl+Shift+Alt+1 to 4.
+- **Learns from you:** fix a wrong word in the text after dictating (or press Correct on Home) and it is written right from then on. Real words such as "cloud" are only suggested, under Dictionary. It reads the text box it typed into for up to 90 seconds, on this PC only, never password boxes.
+- **Say "press enter"** at the end and BolType presses Enter after typing (off until you switch it on in Settings; never in a terminal).
+- **Meetings** can go into folders and be searched, and summaries can be written in English, Marathi or Hindi (Meetings page > Options).
+- **Only this laptop:** Settings > Where speech becomes text. Nothing goes to the server then; AI writing, grammar and summaries are off.
+- **Insights:** words per day, speed, time saved. Home keeps your last dictations, with your exact words before clean-up.
+- English grammar is fixed by Gemma 4 on your server; an answer that is more than a correction is thrown away. Marathi and Hindi stay as spoken.
+- **Styles:** formal in email, casual in chats, your choice at work and elsewhere. The app or website in front decides; other apps can be assigned on the Style page.
+- **Write for me:** click where the text should go, press Ctrl+Alt+W, say what you need ("email to my professor that I am ill") and tap Right Ctrl.
+- Select text, press Ctrl+Alt+X, say what to change ("make this shorter", "मराठीत कर") and tap Right Ctrl.
+- Drag the pill to move it. Its menu has "Move the pill back to the bottom".
+- Install or update: `python install.py` in this folder. The first time it downloads the small speech models (64 MB). Settings, history and meetings are in `%APPDATA%\BolType`.
+
+There is no .exe because Smart App Control in Windows blocks programs without a paid signing certificate.
+
+## Where speech becomes text
+- **With `server.json`** next to `BolType.py`: sound goes over SSH to your own server, where a bigger model (Indic-Transcribe-Flex) writes the text.
+  Nothing is stored there, no port is opened, and the worker ends when BolType hangs up (after the idle time in the settings). Format: `{"host": "ubuntu@1.2.3.4", "key": "C:/Users/me/.ssh/key"}`.
+- **Without it, or when the server can't be reached:** the two small Shruti models on this PC do it, offline.
+- To keep everything on this PC, choose "Only this laptop" in Settings, or delete `server.json` and restart BolType.
+- Server folder `~/boltype-asr`: `worker.py`, `editor.py` and `send.py` (from `server/`), `gemma.gguf`, `llama/`, `flex.gguf`, transcribe.cpp 0.6.0 in `tc/`, Python packages in `venv/`.
+
+## Code
+| File | What it does |
+|---|---|
+| `boltype/core.py` | key gestures, cutting audio at pauses, punctuation, English letters, dictionary |
+| `boltype/engine.py` | speech to text; Auto runs the Hindi and the Marathi model and keeps the surer one |
+| `boltype/remote.py`, `server/worker.py` | the bigger model on your own server |
+| `boltype/win.py` | key listener (it only hears about keys afterwards, so it can't block the keyboard), typing into other apps, start with Windows |
+| `boltype/app.py` | pill, tray icon, saved data, dictation flow |
+| `boltype/learn.py` | learning from your corrections |
+| `boltype/window.py` | the window and its pages |
+| `boltype/meeting.py`, `boltype/loopback.py` | the note taker, and hearing what the PC plays |
+
+Tests: `python tests/test_core.py`. 
+
+## Credits and licence
+- Based on the behaviour and public source of [SayPill](https://github.com/universal-everything/saypill) for Mac.
+  Required Notice: Copyright 2026 Universal Everything GmbH (https://universaleverything.io).
+  Terms: [PolyForm Shield License 1.0.0](https://polyformproject.org/licenses/shield/1.0.0). Personal and workplace use is fine; offering a product that competes with SayPill, even a free one, is not.
+- Built with Indic-Transcribe-Flex from Bodhan AI / AI4Bharat (Indic Open Model License v1.0). Base model: Canary-1B-v2 by NVIDIA (CC-BY-4.0). Grammar and editing: Gemma 4 E2B by Google (Apache License 2.0) with [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). Run with [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp).
+- Speech models: [Shruti](https://huggingface.co/udgamlabs/Shruti-ONNX) Hindi and Marathi by Udgam Labs, Apache License 2.0, see `models/NOTICE`.
