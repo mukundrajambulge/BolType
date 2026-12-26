@@ -75,7 +75,7 @@ class Microphones:
     def _devices(self):
         apis = self.audio.query_hostapis()
         preferred = self.audio.default.hostapi
-        # Keep saved names on the same host API. Prefer WASAPI for Windows' real default.
+        # Keep saved names on the same host API.
         order = sorted(range(len(apis)), key=lambda i: (i != preferred, i))
         all_devices = self.audio.query_devices()
         inputs = {i: d["name"] for i, d in enumerate(all_devices) if d["max_input_channels"]}
@@ -85,8 +85,8 @@ class Microphones:
                 if i in inputs:
                     devices.setdefault(inputs[i], i)
         self.names = tuple(devices)
-        defaults = [apis[i]["default_input_device"] for i in
-                    sorted(order, key=lambda i: "wasapi" not in apis[i]["name"].lower())]
+        # The preferred host API first: it converts to 16 kHz, which WASAPI refuses on many laptops.
+        defaults = [apis[i]["default_input_device"] for i in order]
         return devices, inputs, defaults
 
     def open(self, r, chosen="", failed="", *, start=True, refresh=False):
