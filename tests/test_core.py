@@ -403,6 +403,129 @@ class Text(unittest.TestCase):
         for stay in ("First open it, second close it.", "He was the first person and the second person and the third person."):
             self.assertEqual(listed(stay), stay)
 
+    def test_screen_names_and_code_words(self):
+        from boltype.context import identifiers_in, names_in
+        from boltype.core import apply_names, code_words
+        real = lambda w: w.lower() in {"hello", "today", "cloud", "will", "mark", "may", "rose", "street", "camel", "main", "meet"}
+        found = names_in("Hello today Rahul Deshmukh works at GitHub with iPhone. WARNING CONSTANT 12345 a@b.com https://example.com/FooBar", real)
+        self.assertIn("Rahul", found); self.assertIn("Deshmukh", found); self.assertIn("Rahul Deshmukh", found)
+        self.assertIn("GitHub", found); self.assertIn("iPhone", found)
+        self.assertNotIn("Hello", found); self.assertNotIn("WARNING", found); self.assertNotIn("CONSTANT", found)
+        self.assertNotIn("FooBar", found); self.assertNotIn("12345", found)
+        self.assertEqual(names_in("Santole arrived today.", real), ["Santole"])
+        self.assertEqual(names_in("Settings Project Timeline Main Monday", lambda w: w.lower() in {"settings", "project", "timeline", "main", "monday"}), [])
+        self.assertEqual(names_in("Santole arrived today."), [])
+        self.assertEqual(names_in("Santole arrived today.", lambda w: None), [])
+        self.assertEqual(apply_names(["Will", "Mark", "May", "Rose"], "I will meet mark in may", real), "I will meet mark in may")
+        self.assertEqual(apply_names(["Rahul", "GitHub"], "call rahul on github", real), "call Rahul on GitHub")
+        self.assertEqual(apply_names(["Claude"], "the cloud is big", real), "the cloud is big")
+        self.assertEqual(apply_names(["Rahul"], "call rahul today", real), "call Rahul today")
+        self.assertEqual(apply_names(["Santole"], "call santol today", real), "call Santole today")
+        self.assertEqual(apply_names(["Cat"], "the cat sat", real), "the cat sat")
+        self.assertEqual(apply_names(["Rahul Deshmukh"], "call rahul deshmukh today", real), "call Rahul Deshmukh today")
+        self.assertEqual(apply_names(["Rahul"], "call rahul deshmukh today", real), "call Rahul deshmukh today")
+        self.assertEqual(code_words("camel case user name"), "userName")
+        self.assertEqual(code_words("snake case total price"), "total_price")
+        self.assertEqual(code_words("pascal case order list"), "OrderList")
+        self.assertEqual(code_words("kebab case main menu"), "main-menu")
+        self.assertEqual(code_words("dash case main menu"), "main-menu")
+        self.assertEqual(code_words("constant case max size"), "MAX_SIZE")
+        self.assertEqual(code_words("all caps max size"), "MAX_SIZE")
+        self.assertEqual(code_words("camel case user name is empty"), "userName is empty")
+        self.assertEqual(code_words("at main dot py"), "@main.py")
+        self.assertEqual(code_words("tag main dot py"), "@main.py")
+        self.assertEqual(code_words("main dot py"), "main.py")
+        for stay in ("the camel is big", "look at main street", "at 3 dot 5"):
+            self.assertEqual(code_words(stay), stay)
+        idents = identifiers_in("def calc(userName, total_price):\n    return userName + total_price")
+        self.assertIn("userName", idents); self.assertIn("total_price", idents)
+        self.assertEqual(code_words("set user name to total price", idents), "set userName to total_price")
+        self.assertEqual(code_words("set user name", ["userName", "user_name"]), "set user name")
+
+    def test_quiet_restore(self):
+        import json, tempfile
+        from boltype.quiet import Quiet
+        class Fake:
+            def __init__(self, sid, muted, active, pid, app="", fail=0):
+                self.id, self.muted, self.active, self.pid, self.app = sid, muted, active, pid, app
+                self.fail, self.calls = fail, []
+            def mute(self, on):
+                if not on and self.fail > 0:
+                    self.fail -= 1
+                    raise OSError("unmute failed")
+                self.muted = bool(on); self.calls.append(bool(on))
+        s1, s2, s3, s4 = Fake("a", False, True, 2, "chrome"), Fake("b", True, True, 3, "spotify"), Fake("c", False, False, 4, "vlc"), Fake("self", False, True, 99, "boltype")
+        path = os.path.join(tempfile.mkdtemp(), "quiet.json")
+        q = Quiet(path, sessions=lambda: [s1, s2, s3, s4], pid=99)
+        q.hush(); q.hush(); q._jobs.join()
+        self.assertEqual((s1.muted, s2.muted, s3.muted, s4.muted), (True, True, False, False))
+        saved = json.load(open(path))
+        self.assertIsInstance(saved, dict); self.assertEqual(saved["a"]["app"], "chrome")
+        s1.active = False  # still unmuted on back()
+        q.back(); q._jobs.join()
+        self.assertEqual((s1.muted, s2.muted), (False, True))
+        self.assertFalse(os.path.exists(path))
+        q.close(2)
+        # Program closed while muted and started again with a new id gets its sound back; hush() still works with leftovers
+        old = Fake("a1", False, True, 2, "chrome")
+        other = Fake("o1", False, True, 5, "player")
+        cur = [old, other]
+        path2 = os.path.join(tempfile.mkdtemp(), "quiet.json")
+        q2 = Quiet(path2, sessions=lambda: list(cur), pid=99)
+        q2.hush(); q2._jobs.join()
+        self.assertEqual((old.muted, other.muted), (True, True))
+        cur[:] = [other]  # chrome closed while muted
+        q2.back(); q2._jobs.join()
+        self.assertFalse(other.muted)
+        self.assertIn("a1", json.load(open(path2)))  # kept as leftover
+        # hush() while leftover exists still mutes other active programs
+        q2.hush(); q2._jobs.join()
+        self.assertTrue(other.muted)
+        self.assertIn("a1", json.load(open(path2)))
+        q2.back(); q2._jobs.join()
+        self.assertFalse(other.muted)
+        # chrome restarted with a new session id (same app)
+        restarted = Fake("a2", True, True, 12, "chrome")
+        cur[:] = [restarted, s2]  # s2 was muted by the user
+        q2.back(); q2._jobs.join()
+        self.assertEqual((restarted.muted, s2.muted), (False, True))
+        self.assertFalse(os.path.exists(path2))
+        q2.close(2)
+        # Unmute fails first and works the second time
+        flaky = Fake("f1", False, True, 8, "appf", fail=1)
+        path3 = os.path.join(tempfile.mkdtemp(), "quiet.json")
+        q3 = Quiet(path3, sessions=lambda: [flaky, s2], pid=99)
+        q3.hush(); q3._jobs.join()
+        self.assertTrue(flaky.muted)
+        q3.back(); q3._jobs.join()
+        self.assertTrue(flaky.muted)
+        self.assertIn("f1", json.load(open(path3)))
+        q3.back(); q3._jobs.join()
+        self.assertEqual((flaky.muted, s2.muted), (False, True))
+        self.assertFalse(os.path.exists(path3))
+        q3.close(2)
+        # Busy means no muting (both True and raising)
+        m1 = Fake("m1", False, True, 10, "music")
+        path4 = os.path.join(tempfile.mkdtemp(), "quiet.json")
+        q4 = Quiet(path4, sessions=lambda: [m1], pid=99, busy=lambda: True)
+        q4.hush(); q4._jobs.join()
+        self.assertFalse(m1.muted)
+        q4.close(2)
+        def boom():
+            raise RuntimeError("mic check failed")
+        q5 = Quiet(path4, sessions=lambda: [m1], pid=99, busy=boom)
+        q5.hush(); q5._jobs.join()
+        self.assertFalse(m1.muted)
+        q5.close(2)
+        # Crash recovery with old list file format
+        s5 = Fake("z", True, False, 7, "appz")
+        with open(path, "w") as f:
+            json.dump(["z"], f)
+        q6 = Quiet(path, sessions=lambda: [s5, s2], pid=99)
+        q6.close(2)
+        self.assertEqual((s5.muted, s2.muted), (False, True))
+        self.assertFalse(os.path.exists(path))
+
 
 if __name__ == "__main__":
     unittest.main()

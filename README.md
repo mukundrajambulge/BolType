@@ -25,6 +25,9 @@ Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed
 - **Backup:** Settings > Backup saves your dictionary, corrections, snippets and settings in a file for another laptop, without dictations, notes or server data.
 - **Dictionary:** also matches names heard split, joined or in the other script (for example "git hub" or "गिट हब" → "GitHub").
 - **Paragraphs & spoken lists:** long dictations split into paragraphs outside chats (Style > Clean-up), and "first ... second ... third ..." (also Marathi/Hindi) becomes a numbered list.
+- **Quiet while dictating:** mutes other apps while you dictate (Settings > Speaking); stays off during calls and meetings.
+- **Names from the screen:** spells names the way they appear in the box you write in, read on this PC only and never saved (Dictionary).
+- **Code words:** in code editors, spoken styles ("camel case user name"), file names ("main dot py") and matching identifiers are formatted automatically (Style > Clean-up).
 - **First-time guide & calmer Settings:** a 4-step guide runs once on first start (or from Settings > Show the guide), and Shortcuts, Backup and About sit behind "More settings".
 - **Insights:** words per day, speed, time saved. Home keeps your last dictations, with your exact words before clean-up.
 - English grammar is fixed by Gemma 4 on your server; an answer that is more than a correction is thrown away. Marathi and Hindi stay as spoken.

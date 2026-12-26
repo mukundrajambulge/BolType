@@ -206,6 +206,7 @@ class KeyListener:
 # ---- typing
 
 TERMINALS = {"windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe", "openconsole.exe", "mintty.exe", "putty.exe", "alacritty.exe", "wezterm-gui.exe"}
+EDITORS = {"code.exe", "cursor.exe", "windsurf.exe", "code - insiders.exe", "pycharm64.exe", "idea64.exe", "webstorm64.exe", "devenv.exe", "sublime_text.exe", "notepad++.exe", "zed.exe"}
 NO_TEXT = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
 
 
@@ -375,7 +376,7 @@ def start_with_windows(on):
                 pass
 
 
-VERSION = "28"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "29"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]

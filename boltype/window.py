@@ -797,7 +797,9 @@ class Dictionary(Pairs):
         super().__init__(w, "Dictionary", "Teach BolType your names and words.")
         self.lessons = QVBoxLayout(); self.lessons.setSpacing(4)
         self.box.addWidget(card(label("Learned from you", "head"), self.check("learn", "Learn when I fix a word right after dictating"),
-                                label("BolType looks at the text box it typed into for up to 90 seconds, on this PC only and never in password boxes.", "hint"), self.lessons))
+                                label("BolType looks at the text box it typed into for up to 90 seconds, on this PC only and never in password boxes.", "hint"),
+                                self.check("screen_names", "Spell names the way they appear in the text I'm writing in"),
+                                label("Read only on this PC and never saved.", "hint"), self.lessons))
         self.table("Names and special words", "Spelled your way. Words that sound the same are replaced.", "dictionary", ["Kubernetes"], "Add")
         self.table("Corrections", "For a word it keeps getting wrong.", "corrections", ["What it hears", "What to write"], "Add")
         self.table("Words to leave out", "Words you say while thinking. They are always left out, so don't add words you also need.", "leave_out", ["yaani"], "Add")
@@ -846,7 +848,8 @@ class Style_(Page):
         if w.c.engine.editor or self.store["only_here"]:
             checks.append(self.check("grammar", "Fix the grammar of English sentences (takes 1 to 4 seconds longer)"))
         self.box.addWidget(card(label("Clean-up", "head"), *checks, self.check("marks", 'Say "comma", "full stop", "question mark" or "new line" to write them'),
-                                self.check("paragraphs", "Split long dictations into paragraphs (not in chats)")))
+                                self.check("paragraphs", "Split long dictations into paragraphs (not in chats)"),
+                                self.check("code", "In code editors: variable and file names")))
         self.box.addStretch()
 
     def fill(self):
@@ -961,7 +964,8 @@ class Settings(Page):
         self.loud.connect(self.louder, Qt.QueuedConnection)  # comes from the microphone's thread
         self.trying, self.end = None, QTimer(self, singleShot=True, interval=5000, timeout=self.tested)
         self.box.addWidget(card(label("Speaking", "head"), label("Pick your language instead of Auto for faster results and fewer mix-ups between Hindi and Marathi.", "hint"), form, self.meter, self.heard,
-                                self.check("say_enter", "Say \"press enter\" at the end to press Enter (sends chat messages)")))
+                                self.check("say_enter", "Say \"press enter\" at the end to press Enter (sends chat messages)"),
+                                self.check("quiet", "Mute other sound while I dictate")))
         self.place = label("", "hint")
         if getattr(c.engine, "links", (c.engine.remote,))[0]:
             self.box.addWidget(card(label("Where speech becomes text", "head"), self.choices({False: "My server, else this laptop\nMost accurate; works offline too", True: "Only this laptop\nNothing goes to the server"}, "only_here"), self.place))

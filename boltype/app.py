@@ -16,9 +16,11 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QFont, QFontMe
 from PySide6.QtWidgets import QApplication, QKeySequenceEdit, QMenu, QSystemTrayIcon, QWidget
 
 from . import calls, meeting, win
+from .context import Context
 from .myvoice import MyVoice
+from .quiet import Quiet
 from .drive import Drive, Problem, day_page, notes_page, page
-from .core import enter_said, RATE, apply_corrections, cut_point, for_chat, join, paragraphs, tidy, to_roman
+from .core import enter_said, RATE, apply_corrections, code_words, cut_point, for_chat, join, paragraphs, tidy, to_roman
 from .engine import Engine
 from .learn import Learner, fixes, judge
 from .window import Window
@@ -27,7 +29,7 @@ FOLDER = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "BolTy
 MODES = {"auto": "Auto (Hindi, Marathi, English and mixed)", "hi": "Hindi + English", "mr": "Marathi + English", "en": "English only"}
 DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "roman": False, "marks": True, "show_pill": True, "sounds": False, "idle_minutes": 5,
             "keep_history": True, "dictionary": [], "corrections": [], "welcomed": False, "theme": "", "startup_set": False, "pill_at": None, "clean": True, "leave_out": [],
-            "styles": {}, "shortcuts": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": False, "summary_language": "English", "notes_kind": "meeting", "paragraphs": True, "guided": False,
+            "styles": {}, "shortcuts": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": False, "summary_language": "English", "notes_kind": "meeting", "paragraphs": True, "guided": False, "quiet": True, "screen_names": True, "code": True,
             "rewrites": [["Polish", "Improve the wording: clear, correct and natural. Keep the meaning and the language."], ["Shorter", "Make this shorter. Keep every fact."],
                          ["To English", "Translate to natural English."], ["AI prompt", "Turn this into a clear prompt for an AI assistant: the goal, the details, and what the result should look like."]]}
 LONGEST = 600  # seconds, in case the key gets stuck
@@ -311,6 +313,8 @@ class Controller(QObject):
         self.call_timer = QTimer(self, interval=4000, timeout=lambda: self.store["auto_meeting"] != "off" and self.watcher.submit(self._look_for_call))
         self.call_timer.start()
         self.learner = Learner(win.front, lambda: self.keys.typed_since, lambda a, b, r: self.fixed.emit(a, b, self._not_a_word(a, r)), log)
+        self.quiet = Quiet(os.path.join(store.folder, "quiet.json"), log=log, busy=self._mic_busy)
+        self.context = Context(win.front, log=log)
         self.level.connect(self._level)
         self.copied.connect(self._edit)
         self.clipboard = self.editing = self.ahead = None
@@ -321,6 +325,11 @@ class Controller(QObject):
         self.ticker = QTimer(self, interval=400, timeout=self._tick)
         self.idle = QTimer(self, interval=20000, timeout=self._idle)
         self.idle.start()
+
+    @staticmethod
+    def _mic_busy():
+        me = {os.path.basename(sys.executable).lower(), "boltype.exe"}
+        return bool(calls.listening() - me)
 
     @staticmethod
     def _not_a_word(heard, reader):
@@ -560,6 +569,17 @@ class Controller(QObject):
         self.session = {"recorder": recorder, "mode": self.store["mode"], "language": None, "texts": [], "cancelled": False, "started": time.time(), "edit": editing}
         self.set("recording")
         self._sound("begin")
+        try:
+            in_call = bool(self.call or (self.meeting and self.meeting.state == "listening"))
+            if self.store["quiet"] and not in_call:
+                self.quiet.hush()
+        except Exception as e:
+            log(e)
+        try:
+            if (self.store["screen_names"] or self.store["code"]) and not editing:
+                self.context.look()
+        except Exception as e:
+            log(e)
         self.worker.submit(self.engine.prepare, self.store["mode"], bool(editing) or self.store["grammar"])  # loads while you are still talking
         self.ticker.start()
 
@@ -599,6 +619,10 @@ class Controller(QObject):
     def _end(self):
         s, self.session = self.session, None
         self.ticker.stop()
+        try:
+            self.quiet.back()
+        except Exception as e:
+            log(e)
         s["recorder"].stop()
         self.opener.submit(self._open_ahead)
         return s
@@ -630,7 +654,18 @@ class Controller(QObject):
                     and not re.search(r"[\u0900-\u097F]", "".join(s["texts"])):  # English only: the model spoils mixed text
                 text = self.engine.editor.clean(text)
             window, program, problem = win.target() if text else (None, "", None)
-            if d["paragraphs"] and window and program not in win.TERMINALS and self.style(window, program)[0] != "chat":
+            if text and window and program not in win.TERMINALS and d["screen_names"]:
+                try:
+                    text = self.context.spell(text)
+                except Exception as e:
+                    log(e)
+            if text and window and program in win.EDITORS and d["code"]:
+                try:
+                    idents = self.context.identifiers()
+                    text = code_words(text, idents)
+                except Exception as e:
+                    log(e)
+            if d["paragraphs"] and window and program not in win.TERMINALS and program not in win.EDITORS and self.style(window, program)[0] != "chat":
                 text = paragraphs(text)
             text = apply_corrections([[a, b.replace("\n", "\\n")] for a, b in d["snippets"]], text)
             self.raw = join(s["texts"])
@@ -659,6 +694,10 @@ class Controller(QObject):
                 self.watcher.submit(self._learn_voice, s["voice"])
         except Exception as e:
             log(e)
+            try:
+                self.quiet.back()
+            except Exception as e2:
+                log(e2)
             self.finished.emit(e, "", "")
 
     def _learn_voice(self, audio):
@@ -729,6 +768,10 @@ class Controller(QObject):
             self._change({"edit": what, "texts": [order]})
         except Exception as e:
             log(e)
+            try:
+                self.quiet.back()
+            except Exception as e2:
+                log(e2)
             self.finished.emit(e, "", "")
 
     # ---- meetings
@@ -1166,6 +1209,7 @@ class App:
         self.tray.setToolTip("BolType"); self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(lambda why: self.open_settings() if why == QSystemTrayIcon.Trigger else None)
         self.tray.show()
+        self.qt.aboutToQuit.connect(lambda: self.c.quiet.close(2))
 
     def _listening(self):
         return self.c.meeting and self.c.meeting.state == "listening"
@@ -1199,4 +1243,8 @@ def main():
         app.open_settings()
     app.c.worker.submit(app.c.engine.prepare, app.store["mode"], app.store["grammar"])
     code = app.qt.exec()
+    try:
+        app.c.quiet.close(2)
+    except Exception as e:
+        log(e)
     os._exit(code)  # don't wait for a transcription nobody needs any more

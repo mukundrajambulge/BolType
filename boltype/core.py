@@ -292,9 +292,181 @@ def apply_dictionary(words, text):
     return "".join(out) + text[pos:]
 
 
+_COMMON_NAMES = frozenset(
+    "will may mark rose grace bill hope faith joy june april august rob bob pat sue art grant "
+    "chase hunter mason page lane reed dean wade glen dale dawn iris lily amber ruby jade ivy sage".split()
+)
+
+
+def apply_names(names, text, real_word=None):
+    """Stricter than apply_dictionary: exact sound keys (>=4 sounds), never swallows neighbours,
+    skips real English words (unless same letters in another case) and lower-cased common names."""
+    by_wc = {}
+    for w in names:
+        want = w.strip()
+        parts = want.split()
+        if not parts:
+            continue
+        key = _phrase_key(want)
+        if len(key) < 4:
+            continue
+        by_wc.setdefault(len(parts), {}).setdefault(key, want)
+        flat_key = "".join(sound_key(p) for p in parts)
+        if len(flat_key) >= 4:
+            by_wc[len(parts)].setdefault(flat_key, want)
+    if not by_wc:
+        return text
+    tokens = list(re.finditer(r"[\w\u0900-\u097F]+", text))
+    if not tokens:
+        return text
+    t_keys = [sound_key(t[0]) for t in tokens]
+    joined_next = [bool(re.fullmatch(r"[ \t-]+", text[tokens[j].end():tokens[j + 1].start()])) for j in range(len(tokens) - 1)]
+    widths = sorted(by_wc.keys(), reverse=True)
+    out, pos, i, total = [], 0, 0, len(tokens)
+    while i < total:
+        matched = None
+        for n in widths:
+            if i + n > total:
+                continue
+            if n > 1 and not all(joined_next[i + k] for k in range(n - 1)):
+                continue
+            got_key = "".join(t_keys[i:i + n])
+            if len(got_key) < 4:
+                continue
+            want = by_wc[n].get(got_key)
+            if not want:
+                continue
+            raw = text[tokens[i].start():tokens[i + n - 1].end()]
+            if raw == want:
+                matched = (want, n)
+                break
+            words = [t[0] for t in tokens[i:i + n]]
+            if any(w.islower() and w in _COMMON_NAMES for w in words):
+                continue
+            same_letters = re.sub(r"\s+", " ", raw).lower() == re.sub(r"\s+", " ", want).lower()
+            if not same_letters and real_word and all(real_word(w.lower()) is True for w in words):
+                continue
+            matched = (want, n)
+            break
+        if matched:
+            out += [text[pos:tokens[i].start()], matched[0]]
+            pos = tokens[i + matched[1] - 1].end()
+            i += matched[1]
+        else:
+            i += 1
+    return "".join(out) + text[pos:]
+
+
 # ---- tidying
 
 _L, _R = r"(?<![\w\u0900-\u097F'-])", r"(?![\w\u0900-\u097F'-])"
+
+_CODE_STOP = frozenset("is equals equal and or in to from with for if then end of as आणि मध्ये ला".split())
+_CODE_EXTS = frozenset("py js ts tsx jsx html css json md java cpp c h go rs sql txt yml yaml".split())
+_CODE_CUE = re.compile(
+    rf"{_L}(camel\s+case|snake\s+case|pascal\s+case|kebab\s+case|dash\s+case|constant\s+case|all\s+caps){_R}[ \t]+",
+    re.I,
+)
+_CODE_FILE = re.compile(
+    rf"{_L}(?:(at|tag)[ \t]+)?([A-Za-z_][A-Za-z0-9_-]*)[ \t]+dot[ \t]+([A-Za-z0-9]+){_R}",
+    re.I,
+)
+
+
+def _format_ident(kind, words):
+    low = [w.lower() for w in words]
+    if kind == "camel":
+        return low[0] + "".join(w.capitalize() for w in low[1:])
+    if kind == "pascal":
+        return "".join(w.capitalize() for w in low)
+    if kind == "snake":
+        return "_".join(low)
+    if kind in ("kebab", "dash"):
+        return "-".join(low)
+    return "_".join(w.upper() for w in low)
+
+
+def _ident_parts(name):
+    return tuple(p.lower() for p in re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name.replace("-", "_")).split("_") if p)
+
+
+def code_words(text, known=()):
+    """Formats spoken identifier cues, file names and uniquely matching known editor identifiers."""
+    if not text:
+        return text
+
+    # Apply formatting cues left-to-right consuming the captured words.
+    out, pos = [], 0
+    for m in _CODE_CUE.finditer(text):
+        if m.start() < pos:
+            continue
+        kind = m[1].split()[0].lower()
+        rest = text[m.end():]
+        collected, end = [], 0
+        for w in re.finditer(r"[A-Za-z0-9]+", rest):
+            if collected:
+                if not re.fullmatch(r"[ \t]+", rest[end:w.start()]):
+                    break
+            elif re.search(r"[\n.,?!;:]", rest[:w.start()]):
+                break
+            if w[0].lower() in _CODE_STOP:
+                break
+            collected.append(w[0])
+            end = w.end()
+            if len(collected) >= 4:
+                break
+        if collected:
+            out += [text[pos:m.start()], _format_ident(kind, collected)]
+            pos = m.end() + end
+    text = "".join(out) + text[pos:]
+
+    def file_repl(m):
+        ext = m[3].lower()
+        if ext not in _CODE_EXTS:
+            return m[0]
+        return ("@" if m[1] else "") + m[2] + "." + ext
+
+    text = _CODE_FILE.sub(file_repl, text)
+
+    if known:
+        buckets = {}
+        for ident in known:
+            s = ident.strip()
+            parts = _ident_parts(s)
+            if len(parts) >= 2:
+                buckets.setdefault(parts, set()).add(s)
+        unique = {k: next(iter(v)) for k, v in buckets.items() if len(v) == 1}
+        if unique:
+            widths = sorted({len(k) for k in unique}, reverse=True)
+            tokens = list(re.finditer(r"[A-Za-z0-9]+", text))
+            if tokens:
+                joined_next = [bool(re.fullmatch(r"[ \t]+", text[tokens[j].end():tokens[j + 1].start()])) for j in range(len(tokens) - 1)]
+                out, pos, i, total = [], 0, 0, len(tokens)
+                while i < total:
+                    hit = None
+                    for n in widths:
+                        if i + n > total:
+                            continue
+                        if n > 1 and not all(joined_next[i + k] for k in range(n - 1)):
+                            continue
+                        key = tuple(t[0].lower() for t in tokens[i:i + n])
+                        want = unique.get(key)
+                        if want:
+                            # Skip tokens already joined by '_', '-' or '.'
+                            if i > 0 and text[tokens[i].start() - 1] in "_-.@":
+                                continue
+                            if i + n < total and text[tokens[i + n - 1].end()] in "_-.":
+                                continue
+                            hit = (want, n)
+                            break
+                    if hit:
+                        out += [text[pos:tokens[i].start()], hit[0]]
+                        pos = tokens[i + hit[1] - 1].end()
+                        i += hit[1]
+                    else:
+                        i += 1
+                text = "".join(out) + text[pos:]
+    return text
 _NOISE = r"[Uu]+h+m*|[Uu]+m+|[Ee]rm+|[Ee]r|[Hh]m+|[Mm]m+|[Aa]+h+|अं+|अँ|आं|अम+्?म*|उम्म+|उम|उह|हम्म+|ह्म्म*|ऊं|एं|अ(?!\s+[\u0905-\u0939]" + _R + ")"
 _STUTTER = ("I|the|The|a|my|My|we|We|and|And|to|is|it|It|he|He|she|She|they|They|of|in|for|with|but|But|so|So|you|You|"
             "मी|मैं|मला|आणि|और|पण|तर|की|कि|है|आहे|आपण|हम|मुझे|तुला|लेकिन|मतलब|म्हणजे")
