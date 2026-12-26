@@ -23,13 +23,14 @@ from .drive import Drive, Problem, day_page, notes_page, page
 from .core import enter_said, RATE, apply_corrections, code_words, cut_point, empty_reason, fit, for_chat, join, paragraphs, tidy, to_roman
 from .engine import Engine
 from .learn import Learner, fixes, judge
+from .remote import guess_names
 from .window import Home, Window
 
 FOLDER = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "BolType")
 MODES = {"auto": "Auto (Hindi, Marathi, English and mixed)", "hi": "Hindi + English", "mr": "Marathi + English", "en": "English only"}
 DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "roman": False, "marks": True, "show_pill": True, "sounds": False, "idle_minutes": 5,
             "keep_history": True, "dictionary": [], "corrections": [], "welcomed": False, "theme": "", "startup_set": False, "pill_at": None, "clean": True, "fit": True, "leave_out": [],
-            "styles": {}, "shortcuts": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": False, "summary_language": "English", "notes_kind": "meeting", "paragraphs": True, "guided": False, "quiet": True, "screen_names": True, "code": True,
+            "styles": {}, "shortcuts": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "guess_names": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": False, "summary_language": "English", "notes_kind": "meeting", "paragraphs": True, "guided": False, "quiet": True, "screen_names": True, "code": True,
             "rewrites": [["Polish", "Improve the wording: clear, correct and natural. Keep the meaning and the language."], ["Shorter", "Make this shorter. Keep every fact."],
                          ["To English", "Translate to natural English."], ["AI prompt", "Turn this into a clear prompt for an AI assistant: the goal, the details, and what the result should look like."]]}
 LONGEST = 600  # seconds, in case the key gets stuck
@@ -84,13 +85,13 @@ class Store:
         self._write("settings.json", self.data)
 
     def backup(self):
-        names = ("mode", "key", "roman", "marks", "clean", "fit", "leave_out", "dictionary", "corrections", "snippets", "rewrites", "styles", "apps", "my_name", "theme", "sounds", "show_pill", "say_enter", "summary_language", "notes_kind", "auto_meeting", "grammar", "learn", "shortcuts")
+        names = ("mode", "key", "roman", "marks", "clean", "fit", "leave_out", "dictionary", "corrections", "snippets", "rewrites", "styles", "apps", "my_name", "theme", "sounds", "show_pill", "say_enter", "summary_language", "notes_kind", "auto_meeting", "grammar", "guess_names", "learn", "shortcuts")
         return {"boltype": 1, "settings": {k: self.data[k] for k in names if k in DEFAULTS and k in self.data}}
 
     def restore(self, d):
         if not isinstance(d, dict) or "boltype" not in d or not isinstance(d.get("settings"), dict):
             return False
-        names = ("mode", "key", "roman", "marks", "clean", "fit", "leave_out", "dictionary", "corrections", "snippets", "rewrites", "styles", "apps", "my_name", "theme", "sounds", "show_pill", "say_enter", "summary_language", "notes_kind", "auto_meeting", "grammar", "learn", "shortcuts")
+        names = ("mode", "key", "roman", "marks", "clean", "fit", "leave_out", "dictionary", "corrections", "snippets", "rewrites", "styles", "apps", "my_name", "theme", "sounds", "show_pill", "say_enter", "summary_language", "notes_kind", "auto_meeting", "grammar", "guess_names", "learn", "shortcuts")
         merge = ("dictionary", "corrections", "snippets", "leave_out")
         for k, v in d["settings"].items():
             if k not in names or k not in DEFAULTS or type(v) is not type(DEFAULTS[k]):
@@ -289,7 +290,7 @@ class Controller(QObject):
     meeting_changed, answered = Signal(), Signal(object, str)
     fixed, lesson, said, drive_changed = Signal(str, str, bool), Signal(), Signal(str), Signal(str)
     sent, called, signed_in, newer = Signal(str, str), Signal(str), Signal(), Signal()
-    retried = Signal(str, str, str)
+    retried, name_undone = Signal(str, str, str), Signal(list)
 
     def __init__(self, store, engine):
         super().__init__()
@@ -305,6 +306,7 @@ class Controller(QObject):
         self.keys = win.KeyListener(win.KEYS[store["key"]], self.action.emit, store["shortcuts"])
         self.action.connect(self.handle)
         self.fixed.connect(self._fixed)
+        self.name_undone.connect(self._name_undone)
         self.said.connect(lambda text: self.show(text, 6))
         self.meeting_changed.connect(self._meeting_done)
         self.sent.connect(self._sent)
@@ -314,7 +316,7 @@ class Controller(QObject):
         self.call, self.call_problem, self.watcher = None, False, ThreadPoolExecutor(1, "calls")
         self.call_timer = QTimer(self, interval=4000, timeout=lambda: self.store["auto_meeting"] != "off" and self.watcher.submit(self._look_for_call))
         self.call_timer.start()
-        self.learner = Learner(win.front, lambda: self.keys.typed_since, lambda a, b, r: self.fixed.emit(a, b, self._not_a_word(a, r)), log)
+        self.learner = Learner(win.front, lambda: self.keys.typed_since, lambda a, b, r: self.fixed.emit(a, b, self._not_a_word(a, r)), log, self.name_undone.emit)
         self.quiet = Quiet(os.path.join(store.folder, "quiet.json"), log=log, busy=self._mic_busy)
         self.context = Context(win.front, log=log)
         self.level.connect(self._level)
@@ -351,6 +353,10 @@ class Controller(QObject):
             self.show(f"Learned: {written}", 5)
         if what:
             self.lesson.emit()
+
+    def _name_undone(self, pair):
+        self.store.unlearn(pair)
+        self.lesson.emit()
 
     def fix_entry(self, entry, text):
         """A dictation corrected on the Home page."""
@@ -419,12 +425,15 @@ class Controller(QObject):
         except OSError as e:
             log(e)
 
+    def _guessing_names(self):
+        return self.store["guess_names"] and bool(self.store["dictionary"])
+
     def _idle(self):
         self._update()
         self.send_waiting()
         self.worker.submit(self.engine.unload_if_idle, self.store["idle_minutes"])
         if not self.store["idle_minutes"]:
-            self.engine.keep_awake(self.store["grammar"])
+            self.engine.keep_awake(self.store["grammar"] or self._guessing_names())
         if not self.session:
             self.opener.submit(self._open_ahead)
 
@@ -543,6 +552,11 @@ class Controller(QObject):
     def _retry(self, audio, mode, short, profile):
         s = {"mode": mode, "language": None, "texts": [], "cancelled": False, "edit": None, "retry": True, "short": short, "audio": audio, "profile": profile}
         try:
+            if self.store["guess_names"] and self.store["dictionary"]:
+                try:
+                    self.engine.warm_editor()
+                except Exception as e:
+                    log(e)
             while (n := cut_point(audio)) is not None:
                 self._piece(s, audio[:n])
                 audio = audio[n:]
@@ -663,7 +677,7 @@ class Controller(QObject):
                 self.session["context"] = self.context.look(scan)
         except Exception as e:
             log(e)
-        self.worker.submit(self.engine.prepare, self.store["mode"], bool(editing) or self.store["grammar"])  # loads while you are still talking
+        self.worker.submit(self.engine.prepare, self.store["mode"], bool(editing) or self.store["grammar"] or self._guessing_names())  # loads while you are still talking
         self.ticker.start()
 
     def _tick(self):
@@ -758,7 +772,12 @@ class Controller(QObject):
             if s["edit"]:
                 return self._change(s)
             raw, retry = join(s["texts"]), s.get("retry", False)
-            text = tidy(raw, d["corrections"], d["dictionary"], d["roman"], d["marks"], d["clean"], d["leave_out"])
+            guessing = d["guess_names"] and bool(d["dictionary"])
+            text = tidy(raw, d["corrections"], d["dictionary"], d["roman"], d["marks"], d["clean"], d["leave_out"], defer_names=guessing)
+            guesses = []
+            if text and guessing:
+                nonword = self.context.nonword if getattr(self, "context", None) else None
+                text, guesses = guess_names(text, d, getattr(self.engine, "editor", None), nonword, log)
             text, enter = enter_said(text) if d["say_enter"] else (text, False)
             if d["grammar"] and self.engine.editor and self.engine.where == "server" and len(text.split()) >= 8 and "\n" not in text \
                     and not re.search(r"[\u0900-\u097F]", "".join(s["texts"])):  # English only: the model spoils mixed text
@@ -818,8 +837,8 @@ class Controller(QObject):
                         problem = "failed"
                 if not problem:
                     self.last_window, self.last_text, self.keys.typed_since = window, text, False
-                    if d["learn"] and program not in win.TERMINALS and not enter:
-                        self.learner.watch(typed.strip() if fitted else text)
+                    if (d["learn"] or guesses) and program not in win.TERMINALS and not enter:
+                        self.learner.watch(typed.strip() if fitted else text, guesses)
             if enter and not problem:
                 if not text:
                     window, program, problem = win.target()
@@ -1404,7 +1423,7 @@ def main():
     if not app.store["welcomed"] or "--hidden" not in sys.argv:
         app.store["welcomed"] = True
         app.open_settings()
-    app.c.worker.submit(app.c.engine.prepare, app.store["mode"], app.store["grammar"])
+    app.c.worker.submit(app.c.engine.prepare, app.store["mode"], app.store["grammar"] or app.c._guessing_names())
     code = app.qt.exec()
     try:
         app.c.quiet.close(2)

@@ -8,6 +8,7 @@ Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed
 - "at 2, actually 3" writes "at 3". "number one ... number two ..." writes a numbered list.
 - Ctrl+Alt+Z types the last dictation again.
 - Style > Clean-up fits spaces and capitals around the cursor or selection.
+- **Misheard names** from your Dictionary are corrected from the meaning of the sentence ("run it on kegel, the GPU is free" becomes Kaggle; "kegel exercises" stays). This needs the server; one word takes about half a second.
 - Try again on Home or in the pill menu copies a fresh transcript of the last recording.
 - Ctrl+Alt+L switches between Auto, Marathi + English, Hindi + English and English. PyCharm also uses Ctrl+Alt+L. Change it under Settings > Shortcuts.
 - **Your voice:** if you switch it on (Meetings page), BolType learns your voice from your dictations and marks you as "You" in call notes. Only numbers are kept, encrypted, on this PC; one button deletes them.

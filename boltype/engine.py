@@ -91,18 +91,18 @@ class Engine:
                 link.rest()
 
     def prepare(self, mode, editor=False):
-        remote, ed = self.remote, self.editor
-        if remote:
-            threading.Thread(target=self._warm, args=(remote, editor and ed), daemon=True).start()
+        if editor:
+            self.warm_editor()
+        if self.remote:
+            threading.Thread(target=self.remote.warm, args=(False,), daemon=True).start()
         with self.lock:
             self.used = time.time()
             list(self.pool.map(self._model, self.needed(mode)))
 
-    @staticmethod
-    def _warm(remote, editor):
-        remote.warm(False)
-        if editor and not editor.process:
-            editor.warm()
+    def warm_editor(self):
+        editor = self.editor
+        if editor and not editor.lock.locked() and (not editor.process or editor.process.poll() is not None):
+            threading.Thread(target=editor.warm, daemon=True).start()
 
     @property
     def voices(self):

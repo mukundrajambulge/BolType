@@ -4,7 +4,7 @@ import re
 import threading
 
 from . import win
-from .core import apply_names
+from .core import apply_names, name_form
 
 _SKIP_SPAN = re.compile(r"https?://\S+|www\.\S+|\S+@\S+")
 _WORD = re.compile(r"[A-Za-z]+")
@@ -157,10 +157,27 @@ class Context:
             return box[0]
         done.set()
 
+    def nonword(self, text):
+        done, box = threading.Event(), []
+        self._jobs.put(("nonword", text, done, box))
+        return done.wait(0.15) and bool(box) and box[0]
+
     def _run(self):
         reader = None
         while True:
             job = self._jobs.get()
+            if job[0] == "nonword":
+                _, text, done, box = job
+                try:
+                    if reader is None:
+                        from .learn import Reader
+                        reader = Reader()
+                    box.append(any(reader.real_word(word) is False for word in name_form(text).split()))
+                except Exception as e:
+                    self.log(e)
+                finally:
+                    done.set()
+                continue
             if job[0] == "around":
                 _, ticket, window, done, box = job
                 try:

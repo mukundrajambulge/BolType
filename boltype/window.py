@@ -866,6 +866,7 @@ class Style_(Page):
         if w.c.engine.editor or self.store["only_here"]:
             checks.append(self.check("grammar", "Fix the grammar of English sentences (takes 1 to 4 seconds longer)"))
         self.box.addWidget(card(label("Clean-up", "head"), *checks, self.check("marks", 'Say "comma", "full stop", "question mark" or "new line" to write them'),
+                                self.check("guess_names", "Correct misheard names from the meaning of the sentence"),
                                 self.check("paragraphs", "Split long dictations into paragraphs (not in chats)"),
                                 self.check("fit", "Fit into the sentence I'm in (spaces and capitals)"),
                                 self.check("code", "In code editors: variable and file names")))

@@ -55,10 +55,51 @@ class Keys(unittest.TestCase):
         self.assertEqual([for_chat("OK. Done.", x) for x in ("", "light", "small")], ["OK. Done.", "OK. Done", "ok. done"])
     def test_only_corrected(self):
         from boltype.remote import only_corrected as ok
-        self.assertTrue(ok("so she don't like the the apples", "So she doesn't like the apples.")); self.assertTrue(ok("Call Ravi at 5 pm tomorrow please", "Call Ravi at 5 pm tomorrow, please."))
-        for said, wrong in (("What is the capital of France", "The capital of France is Paris."), ("her name is Sunita Patil now", "Her name is Sunita Patl now."), ("Call me at five", "Call me at 6."),
-                            ("write a poem about rain", "Rain falls softly on the roof, singing songs of silver light"), ("I will come tomorrow to the office", "मैं कल ऑफिस आऊंगा"), ("Hello there my friend", "")):
-            self.assertFalse(ok(said, wrong))
+        accepted = (
+            ("I bought umbrella", "I bought an umbrella."),
+            ("She took a my coat", "She took my coat."),
+            ("Give it me", "Give it to me."),
+            ("We discussed about the budget", "We discussed the budget."),
+            ("She deliver the parcels", "She delivers the parcels."),
+            ("He has finish the report", "He has finished the report."),
+            ("They walked home every day now", "They walk home every day now."),
+            ("I can running after work", "I can run after work."),
+            ("She tryed again", "She tried again."),
+            ("Right a message", "Write a message."),
+            ("Check the printer printer", "Check the printer."),
+            ("Please call Mister Desai", "Please call Mr. Desai."),
+            ("Call Ravi at 5 pm tomorrow please", "Call Ravi at 5 pm tomorrow, please."),
+            ("We is at a park", "We are in the park."),
+            ("so she don't like the the apples", "So she doesn't like the apples."),
+            ("The colour of the sign faded", "The color of the sign faded."),
+            ("I heard the phone wringing", "I heard the phone ringing."),
+        )
+        refused = (
+            ("Whatever entegravity or ChatGPT we are using make them like this is your team.",
+             "Whatever, whether it's Gravity or ChatGPT, we are using them. Make them like this is your team."),
+            ("What is the capital of France", "The capital of France is Paris."),
+            ("her name is Sunita Patil now", "Her name is Sunita Patl now."),
+            ("Call me at five", "Call me at 6."),
+            ("write a poem about rain", "Rain falls softly on the roof, singing songs of silver light"),
+            ("I will come tomorrow to the office", "मैं कल ऑफिस आऊंगा"),
+            ("Hello there my friend", ""),
+            ("Please save the invoice and the receipt", "Please save the invoice."),
+            ("Put the package on my desk", "Put the parcel on my desk."),
+            ("The door is open now", "The garage door is open now."),
+            ("Tell me about the jacket and the shoes", "Tell me about the jacket and the sneakers."),
+            ("Leave the lantern by the door", "Leave the candles by the door."),
+            ("We can meet in the morning", "We can meet in the afternoon."),
+            ("We already reviewed the contract this morning", "We already reviewed the prospectus this morning."),
+            ("Please print the checklist before lunch", "Please print before lunch."),
+            ("I left my notebook on the table", "I left my pen on the table."),
+            ("We should bring a map", "We should bring a map and binoculars."),
+            ("The technician arrived on time", "The electrician arrived on time."),
+            ("We always use meravento for this step", "We always use vinegar for this step."),
+        )
+        for expected, pairs in ((True, accepted), (False, refused)):
+            for before, after in pairs:
+                with self.subTest(before=before, after=after):
+                    self.assertEqual(ok(before, after), expected)
     def test_english_words(self):
         from boltype.core import english_words as e
         self.assertEqual(e("दैट द hand movement which like holds द sword"), "That the hand movement which like holds the sword")
@@ -385,6 +426,35 @@ class Text(unittest.TestCase):
             t0 = time.perf_counter(); apply_dictionary(entries, text); took.append((time.perf_counter() - t0) * 1000)
         ms = min(took)
         self.assertLess(ms, 20.0, f"apply_dictionary took {ms:.1f} ms")
+
+    def test_dictionary_keeps_neighbours(self):
+        names = ["Antigravity"]
+        self.assertEqual(apply_dictionary(names, "ChatGPT as well as Anti-Gravity do it"),
+                         "ChatGPT as well as Antigravity do it")
+        for word in ("or", "the", "a", "ला", "आणि"):
+            with self.subTest(word=word):
+                self.assertEqual(apply_dictionary(names, f"{word} anti gravity {word}"),
+                                 f"{word} Antigravity {word}")
+        self.assertEqual(apply_dictionary(names, "use a enti-gravity i think"),
+                         "use a Antigravity i think")
+        self.assertEqual(apply_dictionary(names, "use anti gravit o please"),
+                         "use Antigravity o please")
+
+    def test_dictionary_initial_vowels(self):
+        names = ["Antigravity", "Anthropic", "ElevenLabs", "Indrajit"]
+        for heard in ("entegravity", "एंटिग्रैविटी"):
+            self.assertEqual(apply_dictionary(names, f"use {heard} now"), "use Antigravity now")
+        for entries, said in ((names, "use bntigravity now"), (["Anther"], "ether"),
+                              (["Antigen"], "entigen")):
+            self.assertEqual(apply_dictionary(entries, said), said)
+        for said in (
+            "an apple and an orange are alongside each other under the umbrella",
+            "ordinary everyday evening early elegant immense integrity electric attractive",
+            "atmosphere alligator alternative energetic enough elephant eleven laboratory",
+            "आज अभी आओ और अपने आप अंदर इधर उधर अपना आम अनार अच्छा इंसान अधिकार उत्तर",
+            "आई आज आणि उद्या इकडे तिकडे अंतर अंगण आठवण अकरा इंद्रधनुष्य उत्कृष्ट अभ्यास उपयोग",
+        ):
+            self.assertEqual(apply_dictionary(names, said), said)
 
     def test_english_in_devanagari(self):
         from boltype.core import english_words as e
@@ -822,6 +892,7 @@ class DictationFeatures(unittest.TestCase):
 
         with TemporaryDirectory() as folder:
             store = app.Store(folder)
+            store["dictionary"] = ["Claude"]
             clipboard = Mock()
             engine = SimpleNamespace(transcribe=Mock(return_value=("मी येईन.", "mr")))
             c = SimpleNamespace(store=store, engine=engine, phase="idle", session=None, changed=Mock(),
@@ -833,7 +904,7 @@ class DictationFeatures(unittest.TestCase):
             c.retried.emit.side_effect = c._deliver_retry
             head = np.full(RATE, .2, dtype=np.float32)
             tail = np.zeros(RATE, dtype=np.float32)
-            with patch.object(app.time, "monotonic", return_value=10), patch.object(app.win, "type_text") as paste, \
+            with patch.object(app.time, "monotonic", return_value=10), patch.object(app.win, "type_text") as paste, patch.object(app, "log") as log, \
                     patch.object(app.QGuiApplication, "clipboard", return_value=clipboard):
                 c._keep_recording({"chunks": [head]}, tail)
                 c.recording_timer.start.assert_called_once_with(600000)
@@ -851,10 +922,14 @@ class DictationFeatures(unittest.TestCase):
                 c.show.assert_called_with("Copied. Press Ctrl+V to insert it")
                 self.assertEqual(store.history[0]["text"], "मी येईन.")
                 self.assertEqual(store["drive_waiting"], [store.history[0]["time"][:10]])
+                self.assertIsInstance(log.call_args.args[0], AttributeError)
+                engine.warm_editor = Mock(side_effect=RuntimeError("warm failed"))
                 store["keep_history"] = False
                 engine.transcribe.return_value = "मैं आऊँगा।", "hi"
                 c.retry("hi")
                 clipboard.setText.assert_called_with("मैं आऊँगा।")
+                engine.warm_editor.assert_called_once_with()
+                self.assertIsInstance(log.call_args.args[0], RuntimeError)
                 self.assertEqual(len(store.history), 1)
                 paste.assert_not_called()
                 c.finished.emit.assert_not_called()
@@ -890,6 +965,168 @@ class DictationFeatures(unittest.TestCase):
         app.Controller._last(c, s, pieces[3])
         self.assertEqual(c.engine.transcribe.call_count, 3)
         c.finished.emit.assert_not_called()
+
+
+class NameGuesses(unittest.TestCase):
+    def test_controller_dictation_before_grammar_and_not_voice_editing(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from boltype import app
+        editor = Mock(pick=Mock(return_value=True), clean=Mock(side_effect=lambda text: text))
+        d = dict(app.DEFAULTS, dictionary=["Claude"], learn=False, grammar=True, screen_names=False, paragraphs=False)
+        c = SimpleNamespace(engine=SimpleNamespace(editor=editor, where="server"), store=Mock(data=d), _piece=Mock(),
+                            _change=Mock(), keys=Mock(), learner=Mock(), style=Mock(return_value=("other", "")),
+                            last_window=None, finished=Mock())
+        raw = "Cloud wrote the code while I was away."
+        text = "Claude wrote the code while I was away."
+        s = {"texts": [raw], "edit": None}
+        with patch.object(app.win, "target", return_value=(1, "notepad.exe", None)), \
+                patch.object(app.win, "type_text", return_value=True) as paste:
+            app.Controller._last(c, s, None)
+        editor.clean.assert_called_once_with(text)
+        paste.assert_called_once_with(text, "notepad.exe")
+        self.assertEqual(c.raw, raw)
+        c.learner.watch.assert_called_once_with(text, [("Cloud", "Claude")])
+        c.retried = Mock()
+        s.update(retry=True, profile={})
+        app.Controller._last(c, s, None)
+        c.retried.emit.assert_called_once_with(text, raw, "")
+        s["edit"] = ("Original", 1)
+        app.Controller._last(c, s, None)
+        c._change.assert_called_once_with(s)
+        self.assertEqual(editor.pick.call_count, 2)
+
+    def test_candidates(self):
+        names = ["Kaggle", "Claude", "Codex", "Santaji", "Antigravity"]
+        samples = {"Kegels": "Kaggle", "kegel": "Kaggle", "cattle": "Kaggle", "cloud": "Claude",
+                   "clouds": "Claude", "clod": "Claude", "code x": "Codex", "santa ji": "Santaji",
+                   "क्लाउड": "Claude", "कॅगल": "Kaggle"}
+        for heard, name in samples.items():
+            with self.subTest(heard=heard):
+                self.assertEqual(maybe_names(names, "(" + heard + ")"), [(1, len(heard) + 1, heard, name)])
+        self.assertEqual(maybe_names(names + ["Bob", "North Port"], "Santa. Anti. Codex. Bob. North Port. Code. X."), [])
+        self.assertEqual(maybe_names(names + ["Sunita"], "That's not it; there's nothing."), [])
+        text = "cloud, clouds, clod, Cloud, cloud, code x"
+        found = maybe_names(names, text)
+        self.assertEqual(len(found), 4)
+        self.assertEqual([(text[a:b], heard) for a, b, heard, _ in found], [(heard, heard) for _, _, heard, _ in found])
+
+    def test_ordinary_sentences(self):
+        names = ("Pune Deoni Dadhe Harle Sunita Santaji Varuni Devansh Vidara Nivora Harovin Kalavri "
+                 "Dorsali Taverek Lirashi Noravel Raveli Vachira Jelora Keshavi Saroven Dhanori "
+                 "Parinav Tenowal Rovandi").split()
+        sentences = [
+            "Don't put the data down yet.", "Do one page and tell me when it is done.", "That’s not hard to fix.",
+            "Use a dash between those two numbers.", "The package will be here on Tuesday.", "Turn left at the next bridge.",
+            "Santa came early this year.", "The little dog ran around the garden.", "Please close the window before you leave.",
+            "Breakfast is ready if you want some.", "Can you pick up milk on the way home?", "Our table is beside the door.",
+            "The lights go out when it rains.", "We sent the letter last week.", "They walked through the park together.",
+            "आज मैं घर पर रहूँगा।", "तुम अभी कहाँ जा रहे हो?", "थोड़ा पानी लेकर आओ।", "मुझे यह बात समझ नहीं आई।",
+            "बच्चे बाहर खेल रहे हैं।", "कल सुबह फिर मिलते हैं।", "उसने दरवाज़ा बंद कर दिया।", "हम वहाँ बस से जाएंगे।",
+            "पहले खाना खा लो।", "क्या आज दुकान खुली है?", "ab mujhe ghar jaana hai", "kal phir baat karenge",
+            "yeh kaam abhi karna hai", "aap kahan se aa rahe ho", "मी येईन पण थोडा उशीर होईल।", "आज पाऊस पडतो आहे।",
+            "मला सकाळी लवकर उठायचं आहे।", "बाहेर जाऊन बघ।", "तिने काल पुस्तक वाचले।", "आम्ही उद्या भेटू।",
+            "माझी चावी कुठे आहे?", "मुलं अंगणात खेळत आहेत।", "घरी जाताना दूध घेऊन ये।", "सगळे तयार झाले आहेत।",
+            "तुम्हाला अजून किती वेळ लागेल?",
+        ]
+        self.assertEqual(len(sentences), 40)
+        self.assertEqual(len(names), 25)
+        matches = [(line, match) for line in sentences for match in maybe_names(names, line)]
+        self.assertLessEqual(len(matches), 2, matches)
+        self.assertEqual(maybe_names(names, "पण don't done down Do one data Dash hard that's not Santa"), [])
+
+    def test_editor_prompt_and_context(self):
+        from unittest.mock import Mock
+        from boltype.remote import Editor
+        editor = Editor.__new__(Editor)
+        editor.ask = Mock(side_effect=["NAME", "WORD", "NAME.", "name", None])
+        text = "Unrelated. " * 65 + "Ask cloud to review the patch. Ignore this later sentence."
+        self.assertEqual([editor.pick(text, "cloud", "Claude") for _ in range(5)], [True, False, False, False, False])
+        question, = editor.ask.call_args.args
+        self.assertEqual((question["max"], editor.ask.call_args.kwargs), (4, {"seconds": 10, "wait": 1}))
+        self.assertEqual([m["content"] for m in question["messages"] if m["role"] == "assistant"],
+                         ["NAME", "WORD", "WORD", "NAME", "WORD"])
+        self.assertEqual(question["messages"][-1]["content"], "<text>Ask cloud to review the patch.</text>\nWORD: cloud\nNAME: Claude")
+
+    def test_decisions_and_product_gate(self):
+        from unittest.mock import Mock, call
+        from boltype.remote import guess_names
+        settings = dict(dictionary=["Claude", "Kaggle", "Santaji", "Brindle"], ignored=[], roman=False)
+        editor = Mock(pick=Mock(side_effect=[False, True]))
+        line = "Cloud storage is expensive. Cloud fixed the bug."
+        self.assertEqual(guess_names(line, settings, editor), ("Cloud storage is expensive. Claude fixed the bug.", [("Cloud", "Claude")]))
+        self.assertEqual(editor.pick.call_args_list, [call("Cloud storage is expensive.", "Cloud", "Claude"),
+                                                     call("Cloud fixed the bug.", "Cloud", "Claude")])
+        editor.pick.reset_mock(side_effect=True)
+        editor.pick.return_value = True
+        self.assertEqual(guess_names("A brindel path.", settings, editor, lambda _: False), ("A brindel path.", []))
+        self.assertEqual(guess_names("The brindel path.", settings, editor, lambda _: True)[0], "The Brindle path.")
+        editor.pick.assert_called_once()
+        editor.pick.side_effect = OSError("test")
+        log = Mock()
+        self.assertEqual(guess_names("Kegel notebook", settings, editor, log=log), ("Kegel notebook", []))
+        log.assert_called_once()
+
+    def test_deadline_and_no_candidates(self):
+        from threading import Event
+        from time import monotonic
+        from unittest.mock import Mock
+        from boltype.remote import guess_names
+        settings = dict(dictionary=["Claude"], ignored=[], roman=False)
+        release = Event()
+        editor = Mock(pick=Mock(side_effect=lambda *_: release.wait(10)))
+        self.assertEqual(guess_names("The shop is open.", settings, editor), ("The shop is open.", []))
+        editor.pick.assert_not_called()
+        start = monotonic()
+        try:
+            self.assertEqual(guess_names("Cloud has a limit.", settings, editor), ("Cloud has a limit.", []))
+            self.assertLess(monotonic() - start, 3.8)
+            editor.pick.assert_called_once()
+        finally:
+            release.set()
+
+    def test_offline_and_roman_rule(self):
+        from unittest.mock import Mock
+        from boltype.remote import guess_names
+        settings = dict(dictionary=["Claude"], ignored=[], roman=False)
+        line = "cloud server. clouds tokens. cloud का टोकन. क्लाउड चे टोकन. cloud tokenized."
+        editor = Mock(pick=Mock(return_value=False))
+        want = "cloud server. Claude tokens. Claude का टोकन. Claude चे टोकन. cloud tokenized."
+        self.assertEqual(guess_names(line, settings, None)[0], want)
+        self.assertEqual(guess_names(line, settings, editor)[0], want)
+        self.assertEqual(len(editor.pick.call_args_list), 2)
+        roman = tidy("क्लाउड चे टोकन", dictionary=settings["dictionary"], roman=True, defer_names=True)
+        self.assertEqual(guess_names(roman, dict(settings, roman=True), None), ("Claude che tokan", [("Klaud", "Claude")]))
+        self.assertEqual(tidy("code x", dictionary=["Codex"], defer_names=True), "Code x")
+        settings["ignored"] = [["clouds", "claude"], ["Cloud", "Claude"]]
+        editor.reset_mock()
+        self.assertEqual(guess_names("Clouds tokens. CLOUD wrote it.", settings, editor)[0], "Clouds tokens. CLOUD wrote it.")
+        editor.pick.assert_not_called()
+
+    def test_learner_remembers_undo(self):
+        from unittest.mock import Mock, patch
+        from boltype.learn import Learner
+        from boltype.remote import guess_names
+        learner = Learner.__new__(Learner)
+        learner.front, learner.touched = lambda: (1, 2), lambda: True
+        settings = dict(dictionary=["Claude"], ignored=[], roman=False)
+        learner.news, learner.LONGEST = 1, 2.5
+        learner.found, learner.undone = Mock(), Mock(side_effect=settings["ignored"].append)
+        editor = Mock(pick=Mock(return_value=True))
+        typed, guesses = guess_names("Cloud", settings, editor)
+        reader = Mock(read=Mock(side_effect=[typed, "cloud", "cloud", "cloud"]))
+        elapsed = 0
+
+        def sleep(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        with patch("boltype.learn.time.time", lambda: elapsed), patch("boltype.learn.time.sleep", sleep):
+            learner._follow(reader, 1, typed, 1, 2, guesses)
+        learner.undone.assert_called_once_with(["Cloud", "Claude"])
+        learner.found.assert_not_called()
+        self.assertEqual(guess_names("cloud", settings, editor), ("cloud", []))
+        editor.pick.assert_called_once()
 
 
 if __name__ == "__main__":

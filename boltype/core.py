@@ -239,9 +239,21 @@ _SHORT_WORDS = frozenset(
     "or to is so that the a an in on of at by as it if be we he me my no "
     "ला चा ची चे ने को का की के है आहे".split()
 )
+_INITIAL_VOWELS = "aeiou"
 
 
-def apply_dictionary(words, text):
+def _has_closer_subspan(got, ends, key, distance):
+    for start in (0, *ends[:-1]):
+        for end in ends:
+            if (start or end < len(got)) and abs(end - start - len(key)) <= distance:
+                part = got[start:end]
+                if (part[0] == key[0] or (len(key) >= 8 and part[0] in _INITIAL_VOWELS
+                                          and key[0] in _INITIAL_VOWELS)) and _distance(part, key) <= distance:
+                    return True
+    return False
+
+
+def apply_dictionary(words, text, deferred=()):
     """Names spelled the user's way, also when split, joined or in the other script.
     Compares 1 to 4 whole words; short words must sound the same."""
     by_first = {}
@@ -252,7 +264,10 @@ def apply_dictionary(words, text):
         key = _phrase_key(want)
         if len(key) < 3:
             continue
-        by_first.setdefault(key[0], []).append((want, key, len(key), _key_limit(len(key)), len(want.split())))
+        initials = _INITIAL_VOWELS if len(key) >= 8 and key[0] in _INITIAL_VOWELS else key[0]
+        entry = (want, key, len(key), _key_limit(len(key)), len(want.split()))
+        for initial in initials:
+            by_first.setdefault(initial, []).append(entry)
     if not by_first:
         return text
     tokens = list(re.finditer(r"[\w\u0900-\u097F]+", text))
@@ -271,7 +286,7 @@ def apply_dictionary(words, text):
             i += 1
             continue
         # build candidate 1..4 word keys once at this position
-        cands, acc, has_content = [], "", False
+        cands, ends, acc, has_content = [], [], "", False
         for n in range(1, min(4, total - i) + 1):
             if n > 1 and not joined_next[i + n - 2]:
                 break
@@ -279,23 +294,20 @@ def apply_dictionary(words, text):
             acc += t_keys[idx]
             has_content = has_content or t_content[idx]
             can_match = (n == 1) or (has_content and not t_short[idx])
-            cands.append((n, acc, len(acc), can_match))
+            ends.append(len(acc))
+            if can_match:
+                cands.append((n, acc, len(acc)))
         best, best_score = None, None
         for want, key, klen, limit, wc in group:
-            prev_ok = False
-            for n, got, glen, can_match in cands:
-                if abs(glen - klen) > limit:
-                    prev_ok = False
+            for n, got, glen in cands:
+                if abs(glen - klen) > limit or (tokens[i].start(), tokens[i + n - 1].end(), want) in deferred:
                     continue
-                d = _distance(got, key)
-                if d <= limit:
-                    if can_match and (d == 0 or not prev_ok):
-                        score = (d, abs(n - wc), -klen)
-                        if best_score is None or score < best_score:
-                            best, best_score = (want, n), score
-                    prev_ok = True
-                else:
-                    prev_ok = False
+                d = _distance(got, key) if limit else int(got != key)
+                score = (d, abs(n - wc), -klen)
+                if d <= limit and (best_score is None or score < best_score):
+                    if n > 1 and _has_closer_subspan(got, ends[:n], key, d):
+                        continue
+                    best, best_score = (want, n), score
         if best:
             out += [text[pos:tokens[i].start()], best[0]]
             pos = tokens[i + best[1] - 1].end()
@@ -303,6 +315,142 @@ def apply_dictionary(words, text):
         else:
             i += 1
     return "".join(out) + text[pos:]
+
+
+_NAME_TOKEN = re.compile(r"[\w\u0900-\u0963\u0966-\u097F]+")
+_NAME_VOWELS = str.maketrans("", "", _INITIAL_VOWELS)
+_COMMON_HEARD = frozenset("""
+about after again all also always am and another any are around away back bad
+because been before being between big both bring but call called came can cannot case change check
+come could day did different do does doing don done down each end enough even ever every
+family far fast feel few find first for found free friend from full get give go goes going
+good got great had hard has have having help her here him his home hope how into its just
+keep kind know last late later leave left less let life like line little long look lot made make man
+many may mean might more most move much must name near need never new next night none not now off often
+old once one only open other our out over own part people place please put read real really right run
+said same santa saw say school see send set she should show small some something soon start still stop
+such take talk tell than thank their them then there these they thing things think this those though through
+time today together tomorrow too took top try turn two under up us use used very want was way well went were
+what when where which while who why will with without work world would write year yes yet you your data dash
+aur hai hain nahi nahin mein mai main mera mere meri mujhe tum aap apna apne apni kya kyon kaise kab kahan
+wala wale wali karo karna kiya raha rahe rahi tha the thi ho hua hona hoga ab bahut sab kuch kuchh yeh woh
+आणि पण नाही होते होता होती आहेत या तो ती ते त्याला त्यांनी तिने तुम्ही आम्ही माझा माझी माझे मला आपले
+तुमचे तुमच्या तुमचा कसा कशी कुठे कधी काय का किती आता आज उद्या काल इथे तिथे मग नंतर आधी अजून खूप सगळे
+सर्व काही असे असा अशी म्हणून तसे जरा चला करणे करा केले करतो करते झाला झाली झाले पुन्हा वेळ काम घर वर
+खाली पर्यंत सोबत पासून और नहीं हैं मैं मेरे मेरी मेरा मुझे तुम आप अपना अपने अपनी क्यों कैसे कब कहाँ क्या
+करना करो किया रहा रहे रही था थी थे हो हुआ होना होगा अब बहुत सब कुछ यह वह यहाँ वहाँ फिर भी साथ लिए सिर्फ
+""".split())
+
+
+def name_form(text):
+    return " ".join(_NAME_TOKEN.findall(text.casefold()))
+
+
+def _one_edit_keys(key):
+    return {key, *(key[:i] + key[i + 1:] for i in range(1, len(key)))}
+
+
+def maybe_names(names, text, exclude=None):
+    """Up to four non-overlapping sound-alikes, strongest first, for checking in context."""
+    by_edit, by_consonants, longest = {}, {}, 0
+    for name in names:
+        name = name.strip()
+        if sum(c.isalpha() for c in name) < 4:
+            continue
+        key = _phrase_key(name)
+        if len(key) >= 4:
+            entry = (key, name_form(name).replace(" ", ""), " ".join(name.casefold().split()), name)
+            longest = max(longest, len(key))
+            for variant in _one_edit_keys(key):
+                by_edit.setdefault(variant, set()).add(entry)
+            consonants = key.translate(_NAME_VOWELS)
+            if len(consonants) >= 2:
+                by_consonants.setdefault((key[0], consonants), set()).add(entry)
+    if not by_edit:
+        return []
+    tokens = list(_NAME_TOKEN.finditer(text))
+    keys = [sound_key(t[0]) for t in tokens]
+    forms = [t[0].casefold() for t in tokens]
+    gaps = [text[a.end():b.start()] for a, b in zip(tokens, tokens[1:])]
+    joined = [re.fullmatch(r"[ \t-]+", gap) for gap in gaps]
+    skip = [form in _SHORT_WORDS or form in _COMMON_HEARD or not any(c.isalpha() for c in form)
+            for form in forms]
+    for i, gap in enumerate(gaps):
+        if gap in ("'", "’"):
+            skip[i] = skip[i + 1] = True
+    matches = []
+    for i, token in enumerate(tokens):
+        key = ""
+        santa_ji = (forms[i:i + 2] == ["santa", "ji"] and joined[i]
+                    and (i == 0 or gaps[i - 1] not in ("'", "’")))
+        for j in range(i, min(i + (2 if santa_ji else 3), len(tokens))):
+            code_x = j == i + 1 and forms[i:j + 1] == ["code", "x"]
+            if (skip[j] and not (santa_ji and j == i)) or (len(forms[j]) == 1 and not code_x):
+                break
+            if j > i and not joined[j - 1]:
+                break
+            key += keys[j]
+            if len(key) > longest + 3:
+                break
+            if not key or (santa_ji and j == i):
+                continue
+            # Try the full sound as well, since some names end in s themselves.
+            sounds = (key[:-1], key) if key.endswith("s") and len(key) > 3 else (key,)
+            form = "".join(forms[i:j + 1])
+            heard = " ".join(text[token.start():tokens[j].end()].casefold().split())
+            for got in sounds:
+                if len(got) < 4:
+                    continue
+                similar = set()
+                for variant in _one_edit_keys(got):
+                    similar.update(by_edit.get(variant, ()))
+                consonants = got.translate(_NAME_VOWELS)
+                same_consonants = by_consonants.get((got[0], consonants), set())
+                for entry in similar | same_consonants:
+                    want, spelling, written, name = entry
+                    if heard == written or (form != spelling and spelling.startswith(form)) or (got != want and want.startswith(got)):
+                        continue
+                    gap = abs(len(got) - len(want))
+                    if (code_x and spelling != "codex") or (santa_ji and spelling != "santaji"):
+                        continue
+                    if len(want) < 5 and (gap > 1 or len(consonants) < 2 or consonants[:2] != want.translate(_NAME_VOWELS)[:2]):
+                        # This vowel and consonant change is a common transcription of Kaggle.
+                        if (form, spelling) != ("cattle", "kaggle"):
+                            continue
+                    limit = 2 if entry in same_consonants and (min(len(got), len(want)) >= 5 or len(consonants) >= 3) else 1
+                    if gap > limit:
+                        continue
+                    if entry in similar and gap:
+                        distance = 1
+                    elif len(got) == len(want):
+                        distance = sum(a != b for a, b in zip(got, want))
+                        if distance > 1 and limit == 2:
+                            distance = _distance(got, want)
+                    else:
+                        distance = _distance(got, want)
+                    if distance <= limit:
+                        matches.append((distance, j - i, -len(want), token.start(), tokens[j].end(), name))
+            if code_x:
+                break
+    result = []
+    for _, _, _, start, end, name in sorted(matches):
+        match = (start, end, text[start:end], name)
+        if (not exclude or not exclude(*match)) and all(end <= a or start >= b for a, b, _, _ in result):
+            result.append(match)
+            if len(result) == 4:
+                break
+    return result
+
+
+def claude_tokens(names, text, roman=False):
+    name = next((n.strip() for n in names if n.strip().casefold() == "claude"), None)
+    if not name:
+        return []
+    heard, link, token = "clouds?|क्लाउड", "का|के|की|चे|चा|ची", "tokens?|टोकन"
+    if roman:
+        heard, link, token = heard + "|klaud", link + "|kaa?|ke|ki|che|cha|chi", token + "|tokan"
+    pattern = rf"(?<![\w\u0900-\u0963\u0966-\u097F])({heard})(?=[ \t]+(?:(?:{link})[ \t]+)?(?:{token})(?![\w\u0900-\u0963\u0966-\u097F]))"
+    return [(m.start(), m.end(), m[0], name) for m in re.finditer(pattern, text, re.I)]
 
 
 _COMMON_NAMES = frozenset(
@@ -791,7 +939,7 @@ def fit(text, before, after, keep=()):
     return text
 
 
-def tidy(text, corrections=(), dictionary=(), roman=False, marks=True, clean=True, leave_out=()):
+def tidy(text, corrections=(), dictionary=(), roman=False, marks=True, clean=True, leave_out=(), defer_names=False):
     text = re.sub(r"\[?\bREDACTED\b\]?\.?", "", text)  # the big model's word for noise
     text = english_words(text)
     text = apostrophes(re.sub(r"[ \t]+", " ", text).strip())
@@ -802,4 +950,10 @@ def tidy(text, corrections=(), dictionary=(), roman=False, marks=True, clean=Tru
     if roman:
         text = to_roman(text)
     text = capitals(text)
-    return apply_corrections(corrections, apply_dictionary(dictionary, text))
+    deferred = ()
+    if defer_names:
+        # Joining and transliteration can otherwise bypass the contextual and undo checks.
+        fixed = claude_tokens(dictionary, text, roman)
+        exclude = lambda start, end, *_: any(start < b and a < end for a, b, _, _ in fixed)
+        deferred = {(a, b, name) for a, b, _, name in (*maybe_names(dictionary, text, exclude), *fixed)}
+    return apply_corrections(corrections, apply_dictionary(dictionary, text, deferred))

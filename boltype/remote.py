@@ -7,8 +7,12 @@ import re
 import subprocess
 import threading
 import time
+from difflib import SequenceMatcher
+from itertools import groupby
 
 import numpy as np
+
+from .core import _distance, claude_tokens, maybe_names, name_form, sound_key
 
 SSH = os.path.join(os.environ.get("SystemRoot", "C:/Windows"), "System32", "OpenSSH", "ssh.exe")
 
@@ -149,24 +153,166 @@ def _words(text):
     return re.findall(r"[\w']+", text.lower().replace("’", "'"))
 
 
+_HONORIFICS = {"mister": "mr"}
+
+
+def _inflection_stems(word):
+    stems = {word}
+    for suffix in ("ing", "ed", "es", "s"):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            stem = word[:-len(suffix)]
+            stems.add(stem)
+            if suffix in ("ing", "ed"):
+                stems.add(stem + "e")
+                if stem[-1] == stem[-2] and stem[-1] not in "aeiou":
+                    stems.add(stem[:-1])
+    if len(word) >= 5 and word.endswith(("ies", "ied")):
+        stems.add(word[:-3] + "y")
+    return stems
+
+
+def _similar_word(a, b):
+    if _HONORIFICS.get(a, a) == _HONORIFICS.get(b, b) or _inflection_stems(a) & _inflection_stems(b):
+        return True
+    limit = 2 if max(len(a), len(b)) >= 7 else 1
+    if abs(len(a) - len(b)) <= limit and _distance(a, b) <= limit:
+        return True
+    a, b = sound_key(a), sound_key(b)
+    return abs(len(a) - len(b)) <= limit and _distance(a, b) <= limit
+
+
 def only_corrected(before, after):
     """Is this the same text with corrections, or did the model answer, translate or invent something?"""
-    a, b = _words(before), _words(after)
-    if not b or not 0.55 * len(a) <= len(b) <= 1.25 * len(a) + 2 or "<text>" in after:
+    a, b = ([w for w, _ in groupby(_words(text))] for text in (before, after))
+    if not a or not b or not 0.55 * len(a) <= len(b) <= 1.25 * len(a) + 2 or "<text>" in after:
         return False
     if [w for w in b if w[0].isdigit() and w not in a]:
         return False
     names = {w.lower() for w in re.findall(r"(?<=[\w,] )[A-Z][\w']+", before)}  # capitals in the middle of a sentence
-    if not names <= set(b):
+    if not {_HONORIFICS.get(w, w) for w in names} <= {_HONORIFICS.get(w, w) for w in b}:
         return False
     if a[0] in ("what", "who", "when", "where", "why", "how", "which", "can", "could", "is", "are", "do", "does", "did", "will", "would", "should") and b[0] != a[0]:
         return False  # a question got an answer
+    for tag, i, j, k, m in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        old, new = a[i:j], b[k:m]
+        for source, target in ((old, new), (new, old)):
+            for word in source:
+                if sum(c.isalpha() for c in word) >= 6 and not any(_similar_word(word, other) for other in target):
+                    return False
     new = [w for w in b if w not in a and w[:4] not in {x[:4] for x in a}]
-    return len(new) <= 0.25 * len(b)
+    return len(new) <= max(3, 0.25 * len(b))
+
+
+_PICK = ("Speech recognition wrote down what someone said and may have misheard a name as an ordinary word that sounds similar. "
+         "You get the text, one word from it, and a name the speaker often uses. Decide from the meaning of the sentence which one the speaker said. "
+         "Claude, ChatGPT, Antigravity and Codex are AI assistants with tokens, models and limits; Kaggle is a site with notebooks, datasets and free GPUs; "
+         "GitHub stores code. Reply with NAME or WORD only.")
+_PICK_SHOWN = (
+    ("I trained it on the cattle notebook with the free gpu", "cattle", "Kaggle", "NAME"),
+    ("the farmer has twenty cattle", "cattle", "Kaggle", "WORD"),
+    ("the cloud server costs money", "cloud", "Claude", "WORD"),
+    ("cloud wrote the code for me and used many tokens", "cloud", "Claude", "NAME"),
+    ("आज आकाशात cloud आहेत", "cloud", "Claude", "WORD"),
+)
+_SENTENCE_END = re.compile(r"(?:[.!?।॥]+(?=\s|$)|\n+)")
+
+
+def pick_context(text, start, end):
+    """The sentence at an occurrence, with a local window for very long sentences."""
+    left, right = 0, len(text)
+    for stop in _SENTENCE_END.finditer(text):
+        if stop.end() <= start:
+            left = stop.end()
+        elif stop.start() >= end:
+            right = stop.end()
+            break
+    before, after = text[left:start].split(), text[end:right].split()
+    if len(before) + len(text[start:end].split()) + len(after) <= 60:
+        return text[left:right].strip()
+    room = 60 - len(text[start:end].split())
+    first = min(len(before), max(room // 2, room - len(after)))
+    return " ".join([*before[len(before) - first:], text[start:end], *after[:room - first]])
+
+
+_PICK_PRODUCTS = frozenset((
+    "claude", "chatgpt", "antigravity", "codex", "kaggle", "github", "gemini", "notion",
+    "figma", "canva", "youtube", "whatsapp", "telegram", "oracle", "wispr flow",
+    "elevenlabs", "blender", "python", "docker", "vercel", "supabase",
+))
+
+
+def guess_names(text, settings, editor, nonword=None, log=lambda e: None):
+    deadline = time.monotonic() + 3
+    names = settings["dictionary"]
+    ignored = {(name_form(a), name_form(b)) for a, b in settings["ignored"]}
+
+    def allowed(heard, name):
+        return (name_form(heard), name_form(name)) not in ignored
+
+    fixed = claude_tokens(names, text, settings["roman"])
+    changes = [match for match in fixed if allowed(*match[2:])]
+
+    def exclude(start, end, heard, name):
+        return not allowed(heard, name) or any(start < b and a < end for a, b, _, _ in fixed)
+
+    pending = maybe_names(names, text, exclude) if editor else []
+    if pending:
+        answers = queue.Queue()
+        long_text = len(text.split()) > 60
+
+        def check():
+            for match in pending:
+                if time.monotonic() >= deadline:
+                    break
+                start, end, heard, name = match
+                repeated = len(re.findall(rf"(?<!\w){re.escape(heard)}(?!\w)", text, re.I)) > 1
+                context = pick_context(text, start, end) if long_text or repeated else text
+                try:
+                    known = name_form(name) in _PICK_PRODUCTS
+                    if (known or nonword and nonword(heard)) and time.monotonic() < deadline:
+                        decided = editor.pick(context, heard, name)
+                    else:
+                        decided = False
+                except Exception as e:
+                    log(e)
+                    break
+                answers.put((time.monotonic(), match if decided else None))
+            answers.put((0, None))
+
+        threading.Thread(target=check, daemon=True, name="name check").start()
+        while (left := deadline - time.monotonic()) > 0:
+            try:
+                when, match = answers.get(timeout=left)
+            except queue.Empty:
+                break
+            if not when or when > deadline:
+                break
+            if match:
+                changes.append(match)
+    for start, end, heard, name in sorted(changes, reverse=True):
+        text = text[:start] + name + text[end:]
+    return text, [(heard, name) for _, _, heard, name in changes]
 
 
 class Editor(Link):
     COMMAND, START = "python3 boltype-asr/editor.py", 40
+
+    def pick(self, text, heard, name):
+        def user(said, word, want):
+            return {"role": "user", "content": f"<text>{said}</text>\nWORD: {word}\nNAME: {want}"}
+
+        if len(text.split()) > 60:
+            occurrence = re.search(rf"(?<!\w){re.escape(heard)}(?!\w)", text, re.I)
+            if not occurrence:
+                return False
+            text = pick_context(text, *occurrence.span())
+        messages = [{"role": "system", "content": _PICK}]
+        for said, word, want, decision in _PICK_SHOWN:
+            messages += [user(said, word, want), {"role": "assistant", "content": decision}]
+        got = self.ask({"messages": messages + [user(text, heard, name)], "max": 4}, seconds=10, wait=1)  # the caller waits 3 seconds at most; stopping earlier here would cut the connection
+        return isinstance(got, str) and got.strip() == "NAME"
 
     def clean(self, text):
         """English with its grammar fixed, or the same text if that didn't work out."""
@@ -205,6 +351,7 @@ class Editor(Link):
     def warm(self):
         """Load it, and have it read the instructions, while you are still talking."""
         self.clean("this is a test")
+        self.pick("the cloud is grey", "cloud", "Claude")
 
 
 class Telegram(Link):

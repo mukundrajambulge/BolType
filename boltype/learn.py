@@ -7,7 +7,7 @@ import re
 import threading
 import time
 
-from .core import _distance, sound_key
+from .core import _distance, name_form, sound_key
 from .loopback import GUID, _call, _release, ole32
 
 oleaut32 = ctypes.OleDLL("oleaut32")
@@ -21,7 +21,7 @@ def words(text):
     return re.findall(WORD, text)
 
 
-def fixes(typed, before, after):
+def fixes(typed, before, after, guesses=()):
     """What did the user change in the typed words? before, after: the text box right after typing and now.
     -> [(heard, written)]: one to three words that were replaced by similar sounding ones; None: the typed text isn't there any more."""
     t, b, a = words(typed), words(before), words(after)
@@ -30,13 +30,22 @@ def fixes(typed, before, after):
         return None
     ops = difflib.SequenceMatcher(None, b, a, autojunk=False).get_opcodes()
     kept = sum(max(0, min(i2, at + len(t)) - max(i1, at)) for op, i1, i2, _, _ in ops if op == "equal")
+    reversed_guesses = {(name_form(name), name_form(heard)) for heard, name in guesses}
     out = []
     for op, i1, i2, j1, j2 in ops:
         if op != "replace" or i1 < at or i2 > at + len(t) or i2 - i1 > 3 or j2 - j1 > 3:
             continue
         old, new = b[i1:i2], a[j1:j2]
-        pairs = list(zip(old, new)) if len(old) == len(new) and all(map(alike, old, new)) else [(" ".join(old), " ".join(new))]
-        out += [(o, n) for o, n in pairs if o != n and alike(o, n) and not (o.lower() == n.lower() and (i1 == 0 or n.islower()))]
+        pair = (" ".join(old), " ".join(new))
+        if tuple(map(name_form, pair)) in reversed_guesses:
+            out.append(pair)
+            continue
+        pairs = list(zip(old, new)) if len(old) == len(new) and all(map(alike, old, new)) else [pair]
+        for o, n in pairs:
+            if (name_form(o), name_form(n)) in reversed_guesses:
+                out.append((o, n))
+            elif o != n and alike(o, n) and not (o.lower() == n.lower() and (i1 == 0 or n.islower())):
+                out.append((o, n))
     return out if out and kept + 3 >= len(t) * 0.4 or kept >= len(t) * 0.4 else None
 
 
@@ -181,16 +190,17 @@ class Learner:
     """watch() after each dictation; found(heard, written, reader) is called from its thread for each fix."""
     EVERY, LONGEST = 1.2, 90
 
-    def __init__(self, front, touched, found, log):
+    def __init__(self, front, touched, found, log, undone=None):
         """front(): (window, process number) in front; touched(): was a key pressed since the dictation."""
         self.front, self.touched, self.found, self.log = front, touched, found, log
+        self.undone = undone
         self.lock, self.news, self.job = threading.Condition(), 0, None
         self.readable = None  # for tests: could the last text be read back?
         threading.Thread(target=self._run, daemon=True, name="learner").start()
 
-    def watch(self, text):
+    def watch(self, text, guesses=()):
         with self.lock:
-            self.job, self.news = (text, *self.front()), self.news + 1
+            self.job, self.news = (text, *self.front(), guesses), self.news + 1
             self.lock.notify()
 
     def _run(self):
@@ -206,7 +216,7 @@ class Learner:
             except Exception as e:
                 self.log(e)
 
-    def _follow(self, reader, mine, typed, window, pid):
+    def _follow(self, reader, mine, typed, window, pid, guesses=()):
         before, began = None, time.time()
         while time.time() - began < 3 and self.news == mine and self.front()[0] == window:
             text = reader.read(pid)
@@ -224,9 +234,14 @@ class Learner:
                 continue
             text = reader.read(pid)
             if text is not None and text == last:  # not in the middle of a word
-                got = fixes(typed, before, text)
+                got = fixes(typed, before, text, guesses)
                 if got is not None:  # None: sent or deleted; the last fixes still count
                     good = got
             last = text
+        reversed_guesses = {(name_form(name), name_form(heard)): [heard, name] for heard, name in guesses}
         for heard, written in good or ():
-            self.found(heard, written, reader)
+            undone = reversed_guesses.get((name_form(heard), name_form(written)))
+            if undone and self.undone:
+                self.undone(undone)
+            else:
+                self.found(heard, written, reader)
