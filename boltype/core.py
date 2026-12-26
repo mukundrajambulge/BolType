@@ -195,12 +195,22 @@ def apply_corrections(pairs, text):
 def sound_key(word):
     """Rough sound of a word in either script, so 'पुणे' and 'Pune' match."""
     s = _word_to_roman(word) if re.search(r"[\u0900-\u097F]", word) else word.lower()
-    for a, b in (("ph", "f"), ("ck", "k"), ("sh", "s"), ("th", "t"), ("dh", "d"), ("bh", "b"), ("gh", "g"), ("kh", "k"), ("aa", "a"), ("ee", "i"), ("oo", "u"),
+    for a, b in (("wh", "v"), ("vh", "v"), ("ph", "f"), ("ck", "k"), ("sh", "s"), ("th", "t"), ("dh", "d"), ("bh", "b"), ("gh", "g"), ("kh", "k"),
+                 ("yu", "u"), ("ow", "o"), ("aa", "a"), ("ee", "i"), ("oo", "u"),
                  ("w", "v"), ("z", "j"), ("x", "ks"), ("q", "k"), ("y", "i")):
         s = s.replace(a, b)
     s = re.sub(r"c(?!h)", "k", s)
     s = re.sub(r"(.)\1+", r"\1", s)
     return re.sub(r"(?<=..[^aeiou])[ae]$", "", s)
+
+
+def _phrase_key(phrase):
+    """Sound key for a dictionary entry; splits camelCase so 'GitHub' doesn't fold 'th'."""
+    return "".join(sound_key(p) for p in re.sub(r"([a-z])([A-Z])", r"\1 \2", phrase).split())
+
+
+def _key_limit(length):
+    return 0 if length < 6 else 1 if length < 10 else 2
 
 
 def _distance(a, b):
@@ -212,31 +222,71 @@ def _distance(a, b):
     return row[-1]
 
 
+_SHORT_WORDS = frozenset(
+    "or to is so that the a an in on of at by as it if be we he me my no "
+    "ला चा ची चे ने को का की के है आहे".split()
+)
+
+
 def apply_dictionary(words, text):
-    """Names spelled the user's way. Short words must sound the same; from 7 sounds on, one may differ."""
-    entries = [(w.strip(), len(w.split()), "".join(map(sound_key, w.split()))) for w in words if w.strip()]
-    entries = [e for e in entries if len(e[2]) >= 3]
-    if not entries:
+    """Names spelled the user's way, also when split, joined or in the other script.
+    Compares 1 to 4 whole words; short words must sound the same."""
+    by_first = {}
+    for w in words:
+        want = w.strip()
+        if not want:
+            continue
+        key = _phrase_key(want)
+        if len(key) < 3:
+            continue
+        by_first.setdefault(key[0], []).append((want, key, len(key), _key_limit(len(key)), len(want.split())))
+    if not by_first:
         return text
     tokens = list(re.finditer(r"[\w\u0900-\u097F]+", text))
-    out, pos, i = [], 0, 0
-    while i < len(tokens):
-        hit = None
-        for want, count, key in entries:
-            for n in (count + 1, count):
-                part = tokens[i:i + n]
-                if len(part) < n or (n > 1 and not re.fullmatch(r"[\w\u0900-\u097F\s-]+", text[part[0].start():part[-1].end()])):
-                    continue
-                got = "".join(sound_key(t[0]) for t in part)
-                if got[:1] == key[:1] and _distance(got, key) <= (1 if len(key) >= 7 else 0):
-                    hit = (want, n)
-                    break
-            if hit:
+    if not tokens:
+        return text
+    t_keys = [sound_key(t[0]) for t in tokens]
+    t_short = [t[0].lower() in _SHORT_WORDS for t in tokens]
+    t_content = [len(k) >= 3 and not s for k, s in zip(t_keys, t_short)]
+    # precompute whether consecutive tokens are separated only by spaces, tabs or hyphens (never punctuation/newlines)
+    joined_next = [bool(re.fullmatch(r"[ \t-]+", text[tokens[j].end():tokens[j + 1].start()])) for j in range(len(tokens) - 1)]
+    out, pos, i, total = [], 0, 0, len(tokens)
+    while i < total:
+        first_key = t_keys[i]
+        group = by_first.get(first_key[:1])
+        if not group:
+            i += 1
+            continue
+        # build candidate 1..4 word keys once at this position
+        cands, acc, has_content = [], "", False
+        for n in range(1, min(4, total - i) + 1):
+            if n > 1 and not joined_next[i + n - 2]:
                 break
-        if hit:
-            out += [text[pos:tokens[i].start()], hit[0]]
-            pos = tokens[i + hit[1] - 1].end()
-            i += hit[1]
+            idx = i + n - 1
+            acc += t_keys[idx]
+            has_content = has_content or t_content[idx]
+            can_match = (n == 1) or (has_content and not t_short[idx])
+            cands.append((n, acc, len(acc), can_match))
+        best, best_score = None, None
+        for want, key, klen, limit, wc in group:
+            prev_ok = False
+            for n, got, glen, can_match in cands:
+                if abs(glen - klen) > limit:
+                    prev_ok = False
+                    continue
+                d = _distance(got, key)
+                if d <= limit:
+                    if not prev_ok and can_match:
+                        score = (d, abs(n - wc), -klen)
+                        if best_score is None or score < best_score:
+                            best, best_score = (want, n), score
+                    prev_ok = True
+                else:
+                    prev_ok = False
+        if best:
+            out += [text[pos:tokens[i].start()], best[0]]
+            pos = tokens[i + best[1] - 1].end()
+            i += best[1]
         else:
             i += 1
     return "".join(out) + text[pos:]
@@ -329,24 +379,91 @@ def corrected(text):
 
 
 _NTH = ["1|one|एक|१", "2|two|दोन|दो|२", "3|three|तीन|३", "4|four|चार|४", "5|five|पाच|पांच|पाँच|५", "6|six|सहा|छह|६", "7|seven|सात|७", "8|eight|आठ|८", "9|nine|नऊ|नौ|९"]
+_ORD_GROUPS = (
+    ["first|firstly", "second|secondly", "third|thirdly", "fourth|fourthly", "fifth|fifthly"],
+    ["पहिलं|पहिला|पहला|पहली", "दुसरं|दुसरा|दूसरा|दूसरी", "तिसरं|तिसरा|तीसरा|तीसरी", "चौथं|चौथा|चौथी", "पाचवं|पाचवा|पांचवा|पाँचवा|पांचवी|पाँचवी"],
+)
+
+
+def _format_list(text, marks):
+    items = [text[m.end():(marks[i + 1].start() if i + 1 < len(marks) else len(text))].strip(" ,") for i, m in enumerate(marks)]
+    items = [re.sub(r"[,\s]+(?:and|आणि|और)$", "", x) for x in items]
+    if any(len(x.split()) < 2 for x in items):
+        return None  # "flat number 1 and number 2"
+    items = [x[:1].upper() + x[1:] for x in items]
+    head = text[:marks[0].start()].rstrip(" ,.:;")
+    return (head + "\n" if head else "") + "\n".join(f"{i}. {x}" for i, x in enumerate(items, 1))
 
 
 def listed(text):
-    """"number one buy milk number two call Ravi" -> a numbered list."""
+    """"number one buy milk number two call Ravi" or "first ... second ... third ..." -> a numbered list."""
     marks, at = [], 0
     for words in _NTH:
         m = re.compile(rf"[,.:]?\s*{_L}(?:number|point|नंबर|पॉइंट|पॉईंट)\s+(?:{words}){_R}[,.:]?\s*", re.I).search(text, at)
         if not m:
             break
         marks.append(m); at = m.end()
-    if len(marks) < 2:
+    if len(marks) >= 2:
+        done = _format_list(text, marks)
+        if done is not None:
+            return done
+    for group in _ORD_GROUPS:
+        marks, at = [], 0
+        for words in group:
+            m = re.compile(rf"(?:^|(?<=[,.;:!?।])\s*){_L}(?:{words}){_R}[,:।]?\s*", re.I).search(text, at)
+            if not m:
+                break
+            marks.append(m); at = m.end()
+        if len(marks) >= 3:
+            done = _format_list(text, marks)
+            if done is not None:
+                return done
+    return text
+
+
+_ABBR = {"mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "eg", "ie", "no", "vol", "fig", "dept", "inc", "ltd", "co", "approx",
+         "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"}
+_OPENER = re.compile(r"^(?:also|next|now|however|finally|so|another)(?![\w])|^(?:आता|तसेच|पण|दुसरं|आणि\s+मग|अब|लेकिन|इसके\s+बाद)(?![\w\u0900-\u097F])", re.I)
+
+
+def paragraphs(text):
+    """Splits long single-block dictations (>60 words) into readable paragraphs at sentence boundaries."""
+    if "\n" in text or len(text.split()) <= 60:
         return text
-    items = [text[m.end():(marks[i + 1].start() if i + 1 < len(marks) else len(text))].strip(" ,") for i, m in enumerate(marks)]
-    items = [re.sub(r"[,\s]+(?:and|आणि|और)$", "", x) for x in items]
-    if any(len(x.split()) < 2 for x in items):
-        return text  # "flat number 1 and number 2"
-    items = [x[:1].upper() + x[1:] for x in items]
-    return (text[:marks[0].start()].rstrip() + "\n" if marks[0].start() else "") + "\n".join(f"{i}. {x}" for i, x in enumerate(items, 1))
+    sents, start = [], 0
+    for m in re.finditer(r"([.?!।]+)\s+(?=\S)", text):
+        punct = m[1]
+        if punct == ".":
+            before = text[start:m.start()]
+            last = re.search(r"([A-Za-z]+)$", before)
+            word = last[1] if last else ""
+            if word.lower() in _ABBR or (len(word) == 1 and word.isupper()) or re.search(r"(?<![A-Za-z])[A-Za-z]\.[A-Za-z]$", before):
+                continue
+        part = text[start:m.end()].strip()
+        if part:
+            sents.append(part)
+        start = m.end()
+    tail = text[start:].strip()
+    if tail:
+        sents.append(tail)
+    if len(sents) < 3:
+        return text
+    counts = [len(s.split()) for s in sents]
+    total = sum(counts)
+    groups, cur, cur_w, done_w = [], [], 0, 0
+    for i, (s, w) in enumerate(zip(sents, counts)):
+        if cur:
+            left = total - done_w
+            opener = bool(_OPENER.match(s))
+            if left >= 15 and ((len(cur) >= 2 and cur_w >= 35 and opener) or (len(cur) >= 4 and cur_w >= 40) or (len(cur) >= 2 and cur_w >= 65)):
+                groups.append(" ".join(cur))
+                cur, cur_w = [], 0
+        cur.append(s)
+        cur_w += w
+        done_w += w
+    if cur:
+        groups.append(" ".join(cur))
+    return "\n\n".join(groups)
 
 
 _LONG = [(r"can't", "cannot"), (r"won't", "will not"), (r"shan't", "shall not"), (r"let's", "let us"), (r"(do|does|did|is|are|was|were|have|has|had|could|should|would|must|need)n't", r"\1 not"),

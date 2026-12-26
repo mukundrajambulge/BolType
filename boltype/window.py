@@ -5,9 +5,9 @@ import os
 import re
 import time
 
-from PySide6.QtCore import QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QKeySequence, QPainter
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QMessageBox,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QKeySequenceEdit, QLabel, QLayout, QLineEdit, QListWidget, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from . import drive, meeting, win
@@ -75,6 +75,83 @@ def button(text, do, name="", tip=""):
     return b
 
 
+class FlowLayout(QLayout):
+    """Wraps its items to the next line when narrow."""
+
+    def __init__(self, parent=None, spacing=8):
+        super().__init__(parent)
+        self._items = []
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setSpacing(spacing)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index):
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._do_layout(QRect(0, 0, width, 0), True)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._do_layout(rect, False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QSize()
+        for item in self._items:
+            if not item.isEmpty():
+                size = size.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        return size + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _do_layout(self, rect, test_only):
+        m = self.contentsMargins()
+        area = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x, y, line_h, sp = area.x(), area.y(), 0, self.spacing()
+        lines, line = [], []
+        for item in self._items:
+            if item.isEmpty():
+                continue
+            s = item.sizeHint()
+            if line and x + s.width() > area.right() + 1:
+                lines.append((y, line_h, line))
+                x, y, line_h, line = area.x(), y + line_h + sp, 0, []
+            line.append((x, item, s))
+            x += s.width() + sp
+            line_h = max(line_h, s.height())
+        if line:
+            lines.append((y, line_h, line))
+        if not test_only:
+            for ly, lh, items in lines:
+                for ix, item, s in items:
+                    item.setGeometry(QRect(QPoint(ix, ly + (lh - s.height()) // 2), s))
+        return (lines[-1][0] + lines[-1][1] - rect.y() + m.bottom()) if lines else m.top() + m.bottom()
+
+
+def flow(*things, spacing=8):
+    f = FlowLayout(spacing=spacing)
+    for t in things:
+        if t is not None:
+            f.addWidget(t)
+    return f
+
+
 def row(*things):
     r = QHBoxLayout(); r.setSpacing(8)
     for t in things:
@@ -120,6 +197,7 @@ class Page(QScrollArea):
 
     def combo(self, options, name):
         b = QComboBox()
+        b.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); b.setMinimumContentsLength(10)
         for value, text in options.items():
             b.addItem(text, value)
         b.setCurrentIndex(list(options).index(self.store[name]) if self.store[name] in options else 0)
@@ -137,6 +215,7 @@ class Page(QScrollArea):
         group, r = QButtonGroup(self), QHBoxLayout()
         for value, text in options.items():
             b = QPushButton(text, objectName="choice", checkable=True, checked=self.store[name] == value); b.setCursor(Qt.PointingHandCursor)
+            b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             group.addButton(b); r.addWidget(b, 1)
             b.clicked.connect(lambda _=False, v=value: self.w.change(name, v))
         return r
@@ -153,12 +232,12 @@ class Home(Page):
         group = QButtonGroup(self)
         for mode, text in self.SPEAK.items():
             b = self.speak[mode] = button(text, lambda m=mode: w.mode.setCurrentIndex(w.mode.findData(m)), "seg", "The language you speak. A fixed one is faster than Auto."); b.setCheckable(True); group.addButton(b)
-        self.box.addWidget(card(row(label("I speak", "head"), *self.speak.values(), None), self.try_, row(self.talk, button("Take meeting notes", lambda: w.go("Meetings")), button("Write a note", self.note), None), name="hero"))
+        self.box.addWidget(card(flow(label("I speak", "head"), *self.speak.values()), self.try_, flow(self.talk, button("Take meeting notes", lambda: w.go("Meetings")), button("Write a note", self.note)), name="hero"))
         self.mic = button("", lambda: w.go("Settings"), "chip", "Choose or test the microphone")
         self.drive = button("", self.open_drive, "chip", "Everything you say, in your own Google Drive")
         self.calls = button("", lambda: w.go("Meetings"), "chip", "What happens when a call starts")
         self.speech = button("", lambda: w.go("Settings"), "chip", "Where your speech becomes text")
-        self.box.addLayout(row(self.mic, self.speech, self.drive, self.calls, None))
+        self.box.addLayout(flow(self.mic, self.speech, self.drive, self.calls))
         w.c.drive_changed.connect(lambda _: self.chips())
         self.numbers = QHBoxLayout(); self.numbers.setSpacing(12); self.box.addLayout(self.numbers)
         self.find = QLineEdit(placeholderText="Search what you said", clearButtonEnabled=True); self.find.textChanged.connect(lambda _: self.history())
@@ -371,9 +450,9 @@ class Meetings(Page):
         self.extra.layout().itemAt(self.extra.layout().count() - 1).layout().setStretch(0, 1)
         self.box.addWidget(self.extra); self.extra.hide()
         self.folder(self.store["copy_to"]); self.drive_state(); w.c.drive_changed.connect(lambda _: self.drive_state())
-        self.list = QListWidget(wordWrap=True); self.list.setFixedWidth(180); self.list.currentRowChanged.connect(self.pick)
+        self.list = QListWidget(wordWrap=True); self.list.setFixedWidth(170); self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff); self.list.currentRowChanged.connect(self.pick)
         self.find = QLineEdit(placeholderText="Search in all meetings", clearButtonEnabled=True); self.find.textChanged.connect(lambda _: self.fill())
-        self.inside = QComboBox(); self.inside.setMinimumWidth(180); self.inside.currentIndexChanged.connect(lambda _: self.fill())
+        self.inside = QComboBox(); self.inside.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); self.inside.setMinimumContentsLength(10); self.inside.currentIndexChanged.connect(lambda _: self.fill())
         self.top = QWidget(); line = row(self.inside, self.find); line.setContentsMargins(0, 0, 0, 0); line.setStretch(1, 1); self.top.setLayout(line); self.box.addWidget(self.top)
         self.name = QLineEdit(placeholderText="Title")
         self.summary, self.notes, self.text = QPlainTextEdit(), QPlainTextEdit(placeholderText="Type your own notes here, also during the meeting. The summary uses them."), QPlainTextEdit(readOnly=True)
@@ -386,11 +465,11 @@ class Meetings(Page):
         if w.c.engine.telegram:
             self.tools.append(button("Send to Telegram", lambda: self.shown and self.c.telegram(self.shown), "small", "To your own chat with your bot"))
         self.tools.append(button("Save to Drive", lambda: self.shown and (self.c.to_drive(self.shown) if self.c.drive.connected else self.drive()), "small", "As a document in your Google Drive"))
-        self.people = QHBoxLayout(); self.people.setSpacing(6); self.known = None
+        self.people = FlowLayout(spacing=6); self.known = None
         self.question = QLineEdit(placeholderText="Ask about this meeting, for example: what do I have to do?"); self.question.returnPressed.connect(self.ask)
         self.askb = button("Ask", self.ask); self.reply = label("", select=True); self.reply.hide()
         right = QVBoxLayout(); right.setSpacing(8)
-        right.addLayout(row(self.name, button("Folder", self.file, "", "Put this meeting into a folder"))); right.addLayout(self.people); right.addWidget(self.tabs, 1); right.addLayout(row(*self.tools, None)); right.addLayout(row(self.question, self.askb)); right.addWidget(self.reply)
+        right.addLayout(row(self.name, button("Folder", self.file, "", "Put this meeting into a folder"))); right.addLayout(self.people); right.addWidget(self.tabs, 1); right.addLayout(flow(*self.tools)); right.addLayout(row(self.question, self.askb)); right.addWidget(self.reply)
         self.right = QWidget(); self.right.setLayout(right); right.setContentsMargins(0, 0, 0, 0)
         self.none = label("Your meetings appear here.", "hint")
         r = row(self.list, self.right, self.none); self.box.addLayout(r, 1)
@@ -418,7 +497,6 @@ class Meetings(Page):
             self.people.addWidget(label("Who spoke:", "hint"))
             for p in now[1:9]:
                 self.people.addWidget(button(p, lambda p=p: self.call(p), "small", "Press to give this person a name"))
-            self.people.addStretch()
 
     def call(self, old):
         said = next(l["text"] for l in self.shown["lines"] if l["who"] == old)
@@ -596,14 +674,14 @@ class Notes(Page):
         self.shown, self.filling = None, False
         self.find = QLineEdit(placeholderText="Search your notes", clearButtonEnabled=True); self.find.textChanged.connect(lambda _: self.fill())
         self.box.addLayout(row(button("New note", self.new, "main"), self.find))
-        self.list = QListWidget(wordWrap=True); self.list.setFixedWidth(200); self.list.currentRowChanged.connect(self.pick)
+        self.list = QListWidget(wordWrap=True); self.list.setFixedWidth(170); self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff); self.list.currentRowChanged.connect(self.pick)
         self.text = QPlainTextEdit(placeholderText="Dictate or type here."); self.text.setMinimumHeight(300); self.text.setFont(QFont("Segoe UI", 11))
         self.saver = QTimer(self, singleShot=True, interval=600, timeout=self.save)
         self.text.textChanged.connect(lambda: None if self.filling else self.edited())
         self.box.addLayout(row(self.list, self.text), 1)
         b = QPushButton("Copy"); b.setCursor(Qt.PointingHandCursor); b.clicked.connect(lambda: copy(self.text.toPlainText(), b))
         self.bin = button("Delete", self.delete)
-        self.box.addLayout(row(button("Dictate", self.talk), b, *([button("Send to Telegram", lambda: self.text.toPlainText().strip() and self.c.telegram(text=self.text.toPlainText()))] if w.c.engine.telegram else []), button("Save to Drive", self.drive), self.bin, None))
+        self.box.addLayout(flow(button("Dictate", self.talk), b, *([button("Send to Telegram", lambda: self.text.toPlainText().strip() and self.c.telegram(text=self.text.toPlainText()))] if w.c.engine.telegram else []), button("Save to Drive", self.drive), self.bin))
 
     def found(self):
         q = self.find.text().lower()
@@ -757,6 +835,7 @@ class Style_(Page):
             group, r = QButtonGroup(self), QHBoxLayout()
             for value, text in looks.items():
                 x = QPushButton(text, objectName="choice", checkable=True, checked=self.store["styles"][kind] == value); x.setCursor(Qt.PointingHandCursor)
+                x.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
                 group.addButton(x); r.addWidget(x, 1)
                 x.clicked.connect(lambda _=False, k=kind, v=value: w.change("styles", {**self.store["styles"], k: v}))
             self.box.addWidget(card(row(label(title, "head"), None), *([label(about, "hint")] if about else []), r))
@@ -766,7 +845,8 @@ class Style_(Page):
         checks = [self.check("clean", 'Leave out "uh", "um", "अं" and stuttered words; "2, actually 3" writes 3')]
         if w.c.engine.editor or self.store["only_here"]:
             checks.append(self.check("grammar", "Fix the grammar of English sentences (takes 1 to 4 seconds longer)"))
-        self.box.addWidget(card(label("Clean-up", "head"), *checks, self.check("marks", 'Say "comma", "full stop", "question mark" or "new line" to write them')))
+        self.box.addWidget(card(label("Clean-up", "head"), *checks, self.check("marks", 'Say "comma", "full stop", "question mark" or "new line" to write them'),
+                                self.check("paragraphs", "Split long dictations into paragraphs (not in chats)")))
         self.box.addStretch()
 
     def fill(self):
@@ -775,6 +855,7 @@ class Style_(Page):
         names = list(dict.fromkeys(self.c.recent + list(own)))
         for p in names:
             box = QComboBox(); box.wheelEvent = lambda e: e.ignore()
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); box.setMinimumContentsLength(10)
             for k, text in (("email", "Email"), ("chat", "Chat"), ("work", "Work"), ("other", "Everywhere else")):
                 box.addItem(text, k)
             box.setCurrentIndex(win.KINDS.index(win.kind_of(p, "", own)))
@@ -880,31 +961,40 @@ class Settings(Page):
         self.loud.connect(self.louder, Qt.QueuedConnection)  # comes from the microphone's thread
         self.trying, self.end = None, QTimer(self, singleShot=True, interval=5000, timeout=self.tested)
         self.box.addWidget(card(label("Speaking", "head"), label("Pick your language instead of Auto for faster results and fewer mix-ups between Hindi and Marathi.", "hint"), form, self.meter, self.heard,
-                                self.check("say_enter", "Say \"press enter\" at the end to press Enter. In a chat this sends your message at once")))
+                                self.check("say_enter", "Say \"press enter\" at the end to press Enter (sends chat messages)")))
         self.place = label("", "hint")
         if getattr(c.engine, "links", (c.engine.remote,))[0]:
             self.box.addWidget(card(label("Where speech becomes text", "head"), self.choices({False: "My server, else this laptop\nMost accurate; works offline too", True: "Only this laptop\nNothing goes to the server"}, "only_here"), self.place))
         else:
             self.box.addWidget(card(label("Where speech becomes text", "head"), self.place))
         login = QCheckBox("Start with Windows"); login.setCursor(Qt.PointingHandCursor); login.setChecked(win.starts_with_windows()); login.toggled.connect(win.start_with_windows)
-        self.box.addWidget(card(label("Look", "head"), self.choices({"": "Automatic\nThe same as Windows", "light": "Light\nWhite pages", "dark": "Dark\nEasier on the eyes at night"}, "theme"),
+        self.box.addWidget(card(label("Look", "head"), self.choices({"": "Automatic\nLike Windows", "light": "Light\nWhite pages", "dark": "Dark\nEasier at night"}, "theme"),
                                 self.check("show_pill", "Keep the pill on screen when it isn't in use (drag it to move it)"), self.check("sounds", "Beep when listening starts and stops")))
         memory = QFormLayout(); memory.setHorizontalSpacing(18); self.idle = self.combo({1: "after 1 minute", 5: "after 5 minutes", 30: "after 30 minutes", 0: "never"}, "idle_minutes"); memory.addRow("Free up memory", self.idle)
-        self.box.addWidget(card(label("This PC", "head"), login, memory))
+        self.box.addWidget(card(label("This PC", "head"), login, memory, row(button("Show the guide", self.w.show_guide), None)))
         self.drive_text = label("", "hint"); r = row(self.drive_text, button("Google Drive", lambda: DriveSetup(self).exec()), button("Meetings", lambda: w.go("Meetings"))); r.setStretch(0, 1)
         self.box.addWidget(card(label("Where your words are saved", "head"), r))
         w.c.drive_changed.connect(lambda _: self.fill())
+        self.keep = QCheckBox("Keep my dictations on this PC"); self.keep.setCursor(Qt.PointingHandCursor); self.keep.setChecked(self.store["keep_history"]); self.keep.toggled.connect(self.keeping)
+        clear = button("Delete all history", self.forget); self.private = label("", "hint")
+        self.box.addWidget(card(label("Privacy", "head"), self.private, self.keep, row(clear, None)))
+        self.more = button("More settings  \ue70d", self.toggle_more); self.more.setFont(QFont(["Segoe UI", "Segoe MDL2 Assets"], 10))
+        self.box.addLayout(row(self.more, None))
         self.key_edits, self.keys_error = [], ""
         self.keys = QGridLayout(); self.keys.setHorizontalSpacing(16); self.keys.setVerticalSpacing(8); self.keys.setColumnStretch(1, 1)
         self.keys_hint = label("", "hint"); self.keys_hint.hide(); w.c.changed.connect(self.keys_state)
-        self.box.addWidget(card(label("Shortcuts", "head"), self.keys, self.keys_hint))
-        self.keep = QCheckBox("Keep my dictations on this PC"); self.keep.setCursor(Qt.PointingHandCursor); self.keep.setChecked(self.store["keep_history"]); self.keep.toggled.connect(self.keeping)
-        clear = button("Delete all history", self.forget); self.private = label("", "hint")
-        self.box.addWidget(card(label("Backup", "head"), label("Saves your settings, dictionary, corrections, snippets, rewrites and app styles to a file. Does not include dictations, notes, meetings, server or Drive data.", "hint"), row(button("Save a backup", self.save_backup), button("Load a backup", self.load_backup), None)))
-        self.box.addWidget(card(label("Privacy", "head"), self.private, self.keep, row(clear, None)))
+        self.extra = QWidget()
+        extra = QVBoxLayout(self.extra); extra.setContentsMargins(0, 0, 0, 0); extra.setSpacing(12)
+        extra.addWidget(card(label("Shortcuts", "head"), self.keys, self.keys_hint))
+        extra.addWidget(card(label("Backup", "head"), label("Saves your settings, dictionary, corrections, snippets, rewrites and app styles to a file. Does not include dictations, notes, meetings, server or Drive data.", "hint"), row(button("Save a backup", self.save_backup), button("Load a backup", self.load_backup), None)))
         about = (["Built with Indic-Transcribe-Flex from Bodhan AI / AI4Bharat (Indic Open Model License v1.0). Base model: Canary-1B-v2 by NVIDIA (CC-BY-4.0). Grammar, rewriting and summaries: Gemma 4 E2B by Google (Apache License 2.0), run by llama.cpp (MIT License)."] if getattr(c.engine, "links", (c.engine.remote,))[0] else [])
-        self.box.addWidget(card(label("About", "head"), *[label(t, "hint") for t in about + ["Speech models on this PC: Shruti Hindi and Shruti Marathi by Udgam Labs, built on Cactus Whistle (Apache License 2.0). The idea follows SayPill by Universal Everything GmbH (PolyForm Shield License 1.0.0)."]]))
+        extra.addWidget(card(label("About", "head"), *[label(t, "hint") for t in about + ["Speech models on this PC: Shruti Hindi and Shruti Marathi by Udgam Labs, built on Cactus Whistle (Apache License 2.0). The idea follows SayPill by Universal Everything GmbH (PolyForm Shield License 1.0.0)."]]))
+        self.box.addWidget(self.extra); self.extra.hide()
         self.box.addStretch()
+
+    def toggle_more(self):
+        on = not self.extra.isVisible()
+        self.extra.setVisible(on); self.more.setText("More settings  " + ("\ue70e" if on else "\ue70d"))
 
     loud = Signal(float)
 
@@ -932,7 +1022,7 @@ class Settings(Page):
         for i, (k, what, action) in enumerate(rows):
             if action:
                 cur = win.shortcut(self.store, action)
-                edit = QKeySequenceEdit(QKeySequence(cur)); edit.setMaximumSequenceLength(1); edit.setClearButtonEnabled(True); edit.setFixedWidth(190); edit.setToolTip("Click here and press the new keys. Empty: switched off")
+                edit = QKeySequenceEdit(QKeySequence(cur)); edit.setMaximumSequenceLength(1); edit.setClearButtonEnabled(True); edit.setFixedWidth(160); edit.setToolTip("Click here and press the new keys. Empty: switched off")
                 edit.editingFinished.connect(lambda a=action, e=edit: self.set_shortcut(a, e))
                 self.key_edits.append(edit)
                 self.keys.addWidget(edit, i, 0, Qt.AlignLeft)
@@ -1043,12 +1133,102 @@ class Settings(Page):
         QMessageBox.information(self, "Backup loaded", "Restart BolType to see everything: right-click the pill, Quit BolType, then open it again.")
 
 
+class Guide(QDialog):
+    """Short 4-step first-time guide; never blocks the window."""
+
+    def __init__(self, w):
+        super().__init__(w, objectName="page")
+        self.w, self.c, self.store = w, w.c, w.c.store
+        self.setWindowTitle("Welcome to BolType")
+        self.setMinimumWidth(480); self.resize(540, 380)
+        self.setStyleSheet(style())
+        box = QVBoxLayout(self); box.setContentsMargins(24, 20, 24, 20); box.setSpacing(14)
+        self.dots = [label("\u25cf") for _ in range(4)]
+        for d in self.dots:
+            d.setFont(QFont("Segoe UI", 12)); d.setAlignment(Qt.AlignCenter)
+        box.addLayout(row(None, *self.dots, None))
+        self.pages = QStackedWidget(); box.addWidget(self.pages, 1)
+        big = QFont("Segoe UI", 11)
+
+        # 1. Language
+        lang_group, lang_grid = QButtonGroup(self), QGridLayout(); lang_grid.setSpacing(10)
+        self.lang_buttons = {}
+        for i, (mode, text) in enumerate(Home.SPEAK.items()):
+            b = QPushButton(text, objectName="choice", checkable=True, checked=self.store["mode"] == mode); b.setCursor(Qt.PointingHandCursor); b.setFont(big)
+            b.clicked.connect(lambda _=False, m=mode: w.mode.setCurrentIndex(w.mode.findData(m)))
+            lang_group.addButton(b); lang_grid.addWidget(b, i // 2, i % 2); self.lang_buttons[mode] = b
+        p1 = QWidget(); l1 = QVBoxLayout(p1); l1.setSpacing(12); l1.addWidget(label("What language do you speak?", "title"))
+        t1 = label("Pick one now. You can change it any time on Home.", "hint"); t1.setFont(big); l1.addWidget(t1)
+        l1.addWidget(card(lang_grid, name="hero")); l1.addStretch(); self.pages.addWidget(p1)
+
+        # 2. Try it
+        key = self.store["key"]
+        p2 = QWidget(); l2 = QVBoxLayout(p2); l2.setSpacing(12); l2.addWidget(label("Try it right now", "title"))
+        t2 = label(f"Hold {key}, say a sentence, and let go. Tap {key} twice for hands-free.", "hint"); t2.setFont(big); l2.addWidget(t2)
+        self.try_ = QPlainTextEdit(placeholderText="Click here, hold your dictation key and speak."); self.try_.setFont(big); self.try_.setMinimumHeight(110)
+        l2.addWidget(card(self.try_, name="hero")); l2.addStretch(); self.pages.addWidget(p2)
+
+        # 3. Calls and lectures
+        p3 = QWidget(); l3 = QVBoxLayout(p3); l3.setSpacing(12); l3.addWidget(label("Calls and lectures", "title"))
+        t3 = label("BolType writes down what is said and makes a summary, decisions and to-dos. Only text is saved.", "hint"); t3.setFont(big); l3.addWidget(t3)
+        call_group, call_row = QButtonGroup(self), QVBoxLayout(); call_row.setSpacing(8)
+        for value, text in (("start", "Start notes automatically"), ("ask", "Remind me when a call starts"), ("off", "Do nothing")):
+            b = QPushButton(text, objectName="choice", checkable=True, checked=self.store["auto_meeting"] == value); b.setCursor(Qt.PointingHandCursor); b.setFont(big)
+            b.clicked.connect(lambda _=False, v=value: w.change("auto_meeting", v))
+            call_group.addButton(b); call_row.addWidget(b)
+        l3.addWidget(card(call_row, name="hero")); l3.addStretch(); self.pages.addWidget(p3)
+
+        # 4. Done
+        p4 = QWidget(); l4 = QVBoxLayout(p4); l4.setSpacing(12); l4.addWidget(label("You're all set", "title"))
+        t4 = label("Three handy shortcuts you can use in any app:", "hint"); t4.setFont(big); l4.addWidget(t4)
+        sc = QVBoxLayout(); sc.setSpacing(8)
+        for action, what in (("meeting", "Start or stop meeting notes"), ("write", "Write something by voice"), ("again", "Type the last dictation again")):
+            k = self.c.hot(action) or "Off"
+            kl, wl = label(k, "key"), label(what); kl.setFont(QFont("Segoe UI", 10, QFont.DemiBold)); wl.setFont(big)
+            kl.setWordWrap(False); wl.setWordWrap(False)
+            sc.addLayout(row(kl, wl, None))
+        l4.addWidget(card(sc, name="hero"))
+        t4b = label("Find shortcuts, microphone and more under Settings.", "hint"); t4b.setFont(big); l4.addWidget(t4b)
+        l4.addStretch(); self.pages.addWidget(p4)
+
+        self.skip = button("Skip", self.close)
+        self.back = button("Back", lambda: self.show_step(self.step - 1))
+        self.next = button("Next", self.advance, "main")
+        box.addLayout(row(self.skip, None, self.back, self.next))
+        self.finished.connect(self._mark)
+        self.show_step(0)
+
+    def show_step(self, i):
+        self.step = max(0, min(3, i))
+        self.pages.setCurrentIndex(self.step)
+        for j, d in enumerate(self.dots):
+            d.setStyleSheet(f"color: {tone(BLUE if j == self.step else LINE).name()}; background: transparent;")
+        self.back.setVisible(self.step > 0)
+        self.next.setText("Done" if self.step == 3 else "Next")
+        if self.step == 1:
+            QTimer.singleShot(0, self.try_, self.try_.setFocus)
+
+    def advance(self):
+        if self.step < 3:
+            self.show_step(self.step + 1)
+        else:
+            self.accept()
+
+    def _mark(self, _=0):
+        if not self.store["guided"]:
+            self.store["guided"] = True
+
+    def closeEvent(self, e):
+        self._mark()
+        super().closeEvent(e)
+
+
 class Window(QWidget):
     PAGES = (("Home", "\ue80f"), ("Meetings", "\ue716"), ("Notes", "\ue70b"), ("Dictionary", "\ue82d"), ("Snippets", "\ue77f"), ("Style", "\ue790"), ("AI writing", "\ue945"), ("Insights", "\ue9d9"), ("Settings", "\ue713"))
 
     def __init__(self, c, modes, microphones):
         super().__init__(objectName="window")
-        self.c = c
+        self.c, self.guide, self._guide_shown = c, None, False
         self.setWindowTitle("BolType")
         area = QGuiApplication.primaryScreen().availableGeometry()
         self.setMinimumSize(760, 480); self.resize(min(1000, area.width() - 40), min(740, area.height() - 60))
@@ -1080,8 +1260,17 @@ class Window(QWidget):
     def dress(self):
         look["dark"] = QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
         self.setStyleSheet(style())
+        if self.guide:
+            self.guide.setStyleSheet(style()); self.guide.show_step(self.guide.step)
         for name, glyph in self.PAGES:
             self.buttons[name].setIcon(glyph_icon(glyph))
+
+    def show_guide(self):
+        if self.guide and self.guide.isVisible():
+            self.guide.raise_(); self.guide.activateWindow()
+            return
+        self.guide = Guide(self)
+        self.guide.show()
 
     def go(self, name):
         self.buttons[name].setChecked(True); self.stack.setCurrentWidget(self.pages[name]); self.pages[name].fill()
@@ -1102,6 +1291,9 @@ class Window(QWidget):
 
     def showEvent(self, _):
         self.stack.currentWidget().fill()
+        if not self._guide_shown and not self.c.store["guided"] and not self.c.store.history:
+            self._guide_shown = True
+            QTimer.singleShot(0, self, self.show_guide)
 
 
 def glyph_icon(glyph):

@@ -23,6 +23,9 @@ Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed
 - **Your own shortcuts:** Settings > Shortcuts. Click a box and press the new keys; empty means off.
 - **Lecture notes:** Meetings > Options > Write notes as. Key points, terms, homework and exams, and questions to revise instead of decisions and to-dos.
 - **Backup:** Settings > Backup saves your dictionary, corrections, snippets and settings in a file for another laptop, without dictations, notes or server data.
+- **Dictionary:** also matches names heard split, joined or in the other script (for example "git hub" or "गिट हब" → "GitHub").
+- **Paragraphs & spoken lists:** long dictations split into paragraphs outside chats (Style > Clean-up), and "first ... second ... third ..." (also Marathi/Hindi) becomes a numbered list.
+- **First-time guide & calmer Settings:** a 4-step guide runs once on first start (or from Settings > Show the guide), and Shortcuts, Backup and About sit behind "More settings".
 - **Insights:** words per day, speed, time saved. Home keeps your last dictations, with your exact words before clean-up.
 - English grammar is fixed by Gemma 4 on your server; an answer that is more than a correction is thrown away. Marathi and Hindi stay as spoken.
 - **Styles:** formal in email, casual in chats, your choice at work and elsewhere. The app or website in front decides; other apps can be assigned on the Style page.

@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication, QKeySequenceEdit, QMenu, QSystemTray
 from . import calls, meeting, win
 from .myvoice import MyVoice
 from .drive import Drive, Problem, day_page, notes_page, page
-from .core import enter_said, RATE, apply_corrections, cut_point, for_chat, join, tidy, to_roman
+from .core import enter_said, RATE, apply_corrections, cut_point, for_chat, join, paragraphs, tidy, to_roman
 from .engine import Engine
 from .learn import Learner, fixes, judge
 from .window import Window
@@ -27,7 +27,7 @@ FOLDER = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "BolTy
 MODES = {"auto": "Auto (Hindi, Marathi, English and mixed)", "hi": "Hindi + English", "mr": "Marathi + English", "en": "English only"}
 DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "roman": False, "marks": True, "show_pill": True, "sounds": False, "idle_minutes": 5,
             "keep_history": True, "dictionary": [], "corrections": [], "welcomed": False, "theme": "", "startup_set": False, "pill_at": None, "clean": True, "leave_out": [],
-            "styles": {}, "shortcuts": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": False, "summary_language": "English", "notes_kind": "meeting",
+            "styles": {}, "shortcuts": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": False, "summary_language": "English", "notes_kind": "meeting", "paragraphs": True, "guided": False,
             "rewrites": [["Polish", "Improve the wording: clear, correct and natural. Keep the meaning and the language."], ["Shorter", "Make this shorter. Keep every fact."],
                          ["To English", "Translate to natural English."], ["AI prompt", "Turn this into a clear prompt for an AI assistant: the goal, the details, and what the result should look like."]]}
 LONGEST = 600  # seconds, in case the key gets stuck
@@ -629,11 +629,12 @@ class Controller(QObject):
             if d["grammar"] and self.engine.editor and self.engine.where == "server" and len(text.split()) >= 8 and "\n" not in text \
                     and not re.search(r"[\u0900-\u097F]", "".join(s["texts"])):  # English only: the model spoils mixed text
                 text = self.engine.editor.clean(text)
+            window, program, problem = win.target() if text else (None, "", None)
+            if d["paragraphs"] and window and program not in win.TERMINALS and self.style(window, program)[0] != "chat":
+                text = paragraphs(text)
             text = apply_corrections([[a, b.replace("\n", "\\n")] for a, b in d["snippets"]], text)
             self.raw = join(s["texts"])
-            problem = window = None
             if text:
-                window, program, problem = win.target()
                 self.store.count(text, s.get("seconds", 0))
                 text = for_chat(text, self.style(window, program)[1])
                 if window == self.last_window and not self.keys.typed_since and text[0] not in ",.?!\n" and self.last_text[-1:] != "\n":

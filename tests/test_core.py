@@ -332,11 +332,65 @@ class Text(unittest.TestCase):
         self.assertEqual(search([a, b, c], "friday"), [a, c]); self.assertEqual(search([a, b, c], "FRIDAY exam"), [a]); self.assertEqual(search([a, b, c], "बजेट"), [b])
         self.assertEqual(search([a, b, c], "", "work"), [b]); self.assertEqual(search([a, b, c]), [a, b, c])
     def test_words(self):
+        import time
         self.assertEqual(apply_corrections([("git hub", "GitHub")], "open Git Hub now"), "open GitHub now")
         self.assertEqual(apply_dictionary(["Pune"], "मी पुणे ला जातो"), "मी Pune ला जातो")
         self.assertEqual(apply_dictionary(["Kubernetes"], "use kubernetis here"), "use Kubernetes here")
         self.assertEqual(apply_dictionary(["Claude"], "the cloud is big"), "the cloud is big")
         self.assertEqual(apply_dictionary(["Anna"], "and I ran"), "and I ran")
+        names = ["Wispr Flow", "BolType", "GitHub", "Pune University"]
+        for said, want in (
+            ("use whisper flow today", "use Wispr Flow today"),
+            ("try wisper flo now", "try Wispr Flow now"),
+            ("open bol type, please", "open BolType, please"),
+            ("bowl type's window", "BolType's window"),
+            ("push to git hub\nand test गिट हब", "push to GitHub\nand test GitHub"),
+            ("studying at पुणे युनिव्हर्सिटी.", "studying at Pune University."),
+        ):
+            self.assertEqual(apply_dictionary(names, said), want)
+        for stay in ("whisper to me", "the flow is good", "what type of ball", "git, hub"):
+            self.assertEqual(apply_dictionary(names, stay), stay)
+        extra = ["Wispr Flow", "Antigravity", "Hanumantrao"]
+        for said, want in (
+            ("whisper flow or not", "Wispr Flow or not"),
+            ("whisperflow", "Wispr Flow"),
+            ("open anti gravity so we can", "open Antigravity so we can"),
+            ("AntiGravity ला सांग", "Antigravity ला सांग"),
+            ("Hanuman that day", "Hanuman that day"),
+        ):
+            self.assertEqual(apply_dictionary(extra, said), want)
+        entries = names + [f"ProjectName{i}" for i in range(56)]
+        text = " ".join(["this is an ordinary sentence with whisper flow and git hub today."] * 18)
+        t0 = time.perf_counter(); apply_dictionary(entries, text); ms = (time.perf_counter() - t0) * 1000
+        self.assertLess(ms, 20.0, f"apply_dictionary took {ms:.1f} ms")
+
+    def test_paragraphs_and_ordinals(self):
+        from boltype.core import listed, paragraphs
+        self.assertEqual(paragraphs("Short text. Just two sentences."), "Short text. Just two sentences.")
+        already = "Word " * 70 + "\nNext line."
+        self.assertEqual(paragraphs(already), already)
+        no_marks = " ".join(["word"] * 80)
+        self.assertEqual(paragraphs(no_marks), no_marks)
+        long_text = (
+            "Dr. Sharma arrived at 9 in the morning and checked the server version 3.5 carefully. "
+            "He asked about e.g. the logs from yesterday and the response times during lunch. "
+            "Everyone agreed the update ran smoothly across the main office and the lab machines. "
+            "However, the backup job took longer than expected when three large folders synced at once. "
+            "We need to inspect the disk speed and clean out old temporary files before Friday. "
+            "Finally, the team scheduled a short review next Monday to confirm everything stays steady."
+        )
+        out = paragraphs(long_text)
+        self.assertIn("\n\n", out)
+        self.assertEqual(out.split(), long_text.split())
+        self.assertNotIn("Dr.\n", out); self.assertNotIn("e.g.\n", out); self.assertNotIn("3.\n", out)
+        self.assertEqual(listed("First open the app, second pick your language, third start speaking."), "1. Open the app\n2. Pick your language\n3. Start speaking.")
+        self.assertEqual(listed("Firstly check the mic. Secondly set the mode. Thirdly tap the key."), "1. Check the mic.\n2. Set the mode.\n3. Tap the key.")
+        self.assertEqual(listed("पहिलं पाणी गरम करा, दुसरं चहा पावडर टाका, तिसरं दूध घाला."), "1. पाणी गरम करा\n2. चहा पावडर टाका\n3. दूध घाला.")
+        self.assertEqual(listed("पहिला मुद्दा वेळ पाळा, दुसरा मुद्दा नीट ऐका, तिसरा मुद्दा नोंद घ्या."), "1. मुद्दा वेळ पाळा\n2. मुद्दा नीट ऐका\n3. मुद्दा नोंद घ्या.")
+        self.assertEqual(listed("पहला काम रिपोर्ट भेजो, दूसरा काम मेल चेक करो, तीसरा काम कॉल करो."), "1. काम रिपोर्ट भेजो\n2. काम मेल चेक करो\n3. काम कॉल करो.")
+        self.assertEqual(listed("पहली बात समय पर आओ, दूसरी बात ध्यान से सुनो, तीसरी बात नोट्स बनाओ."), "1. बात समय पर आओ\n2. बात ध्यान से सुनो\n3. बात नोट्स बनाओ.")
+        for stay in ("First open it, second close it.", "He was the first person and the second person and the third person."):
+            self.assertEqual(listed(stay), stay)
 
 
 if __name__ == "__main__":
