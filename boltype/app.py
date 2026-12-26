@@ -13,7 +13,7 @@ import numpy as np
 import sounddevice as sd
 from PySide6.QtCore import QMimeData, QObject, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
+from PySide6.QtWidgets import QApplication, QKeySequenceEdit, QMenu, QSystemTrayIcon, QWidget
 
 from . import calls, meeting, win
 from .myvoice import MyVoice
@@ -27,7 +27,7 @@ FOLDER = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "BolTy
 MODES = {"auto": "Auto (Hindi, Marathi, English and mixed)", "hi": "Hindi + English", "mr": "Marathi + English", "en": "English only"}
 DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "roman": False, "marks": True, "show_pill": True, "sounds": False, "idle_minutes": 5,
             "keep_history": True, "dictionary": [], "corrections": [], "welcomed": False, "theme": "", "startup_set": False, "pill_at": None, "clean": True, "leave_out": [],
-            "styles": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": False, "summary_language": "English",
+            "styles": {}, "shortcuts": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": False, "summary_language": "English", "notes_kind": "meeting",
             "rewrites": [["Polish", "Improve the wording: clear, correct and natural. Keep the meaning and the language."], ["Shorter", "Make this shorter. Keep every fact."],
                          ["To English", "Translate to natural English."], ["AI prompt", "Turn this into a clear prompt for an AI assistant: the goal, the details, and what the result should look like."]]}
 LONGEST = 600  # seconds, in case the key gets stuck
@@ -80,6 +80,36 @@ class Store:
     def __setitem__(self, k, v):
         self.data[k] = v
         self._write("settings.json", self.data)
+
+    def backup(self):
+        names = ("mode", "key", "roman", "marks", "clean", "leave_out", "dictionary", "corrections", "snippets", "rewrites", "styles", "apps", "my_name", "theme", "sounds", "show_pill", "say_enter", "summary_language", "notes_kind", "auto_meeting", "grammar", "learn", "shortcuts")
+        return {"boltype": 1, "settings": {k: self.data[k] for k in names if k in DEFAULTS and k in self.data}}
+
+    def restore(self, d):
+        if not isinstance(d, dict) or "boltype" not in d or not isinstance(d.get("settings"), dict):
+            return False
+        names = ("mode", "key", "roman", "marks", "clean", "leave_out", "dictionary", "corrections", "snippets", "rewrites", "styles", "apps", "my_name", "theme", "sounds", "show_pill", "say_enter", "summary_language", "notes_kind", "auto_meeting", "grammar", "learn", "shortcuts")
+        merge = ("dictionary", "corrections", "snippets", "leave_out")
+        for k, v in d["settings"].items():
+            if k not in names or k not in DEFAULTS or type(v) is not type(DEFAULTS[k]):
+                continue
+            if (k == "mode" and v not in MODES) or (k == "key" and v not in win.KEYS) or (k == "summary_language" and v not in meeting.LANGUAGES):
+                continue
+            if k in ("corrections", "snippets", "rewrites") and not all(isinstance(x, list) and len(x) == 2 and all(isinstance(s, str) for s in x) for x in v):
+                continue
+            if k == "rewrites" and len(v) != len(DEFAULTS["rewrites"]):
+                continue
+            if k in ("dictionary", "leave_out") and not all(isinstance(x, str) for x in v):
+                continue
+            if isinstance(v, dict):
+                if all(isinstance(x, str) for x in v.values()):
+                    if k == "shortcuts":
+                        v = {a: s for a, s in v.items() if a in win.SHORTCUTS and (s == "" or win.parse_shortcut(s) is not None)}
+                    self.data[k] = {**self.data[k], **v}
+                continue
+            self.data[k] = (self.data[k] + [x for x in v if x not in self.data[k]]) if k in merge else v
+        self._write("settings.json", self.data)
+        return True
 
     def notes(self):
         """Every note, the last changed first: {"id", "time", "text"}. notes.json is from before there could be more than one."""
@@ -268,7 +298,7 @@ class Controller(QObject):
         self.recent, self.finished_meeting = [], None
         self.drive, self.saving, self.drive_next, self.drive_told = Drive(store.folder), threading.Lock(), 0.0, False
         self.raw, self.order, self.meeting, self.thinking, self._meetings = "", "", None, False, None
-        self.keys = win.KeyListener(win.KEYS[store["key"]], self.action.emit)
+        self.keys = win.KeyListener(win.KEYS[store["key"]], self.action.emit, store["shortcuts"])
         self.action.connect(self.handle)
         self.fixed.connect(self._fixed)
         self.said.connect(lambda text: self.show(text, 6))
@@ -399,6 +429,8 @@ class Controller(QObject):
             self.changed.emit()
 
     def handle(self, action):
+        if action in win.SHORTCUTS and isinstance(QApplication.focusWidget(), QKeySequenceEdit):
+            return  # the user is choosing a shortcut
         if action == "begin":
             self.begin()
         elif action == "lock" and self.session:
@@ -418,10 +450,15 @@ class Controller(QObject):
         elif action == "again":
             if self.store.history and not self.session:
                 self.worker.submit(self._again, self.store.history[0]["text"])
+        elif action == "shortcuts":
+            self.changed.emit()
         elif action == "cancel" and self.session:
             self.session["cancelled"] = True
             self._end()
             self.set("idle")
+
+    def hot(self, action):
+        return win.shortcut(self.store, action)
 
     def compose(self):
         """Ctrl+Alt+W: listen to what is needed, then write it where the cursor is."""
@@ -431,7 +468,7 @@ class Controller(QObject):
             return self.show("Writing for you needs your server")
         window, program, problem = win.target()
         if problem or program in win.TERMINALS:
-            return self.show("Click where the text should go first, then press Ctrl+Alt+W")
+            return self.show("Click where the text should go first" + (f", then press {self.hot('write')}" if self.hot("write") else ""))
         self.editing = ("", window)
         self.keys.reset()
         self.keys.click()
@@ -748,10 +785,10 @@ class Controller(QObject):
                 if self.meeting and self.meeting.state == "listening":
                     return
                 if self.store["auto_meeting"] == "ask":
-                    self.show(f"{name} call. Ctrl+Alt+N takes notes", 12)
+                    self.show(f"{name} call. " + (f"{self.hot('meeting')} takes notes" if self.hot("meeting") else "Right-click me to take notes"), 12)
                 elif self.start_meeting():
                     c["notes"] = self.meeting
-                    self.show(f"{name}: taking notes. Ctrl+Alt+N stops", 8)
+                    self.show(f"{name}: taking notes" + (f". {self.hot('meeting')} stops" if self.hot("meeting") else ""), 8)
         elif c and now - c["last"] > 40:  # long enough for a change of headset or a lost connection
             self.call = None
             if c["notes"] and c["notes"] is self.meeting and self.meeting.state == "listening":
@@ -764,7 +801,7 @@ class Controller(QObject):
             self.stop_meeting()
             self.show("Notes stopped. Writing the summary…", 6)
         elif self.start_meeting():
-            self.show("Taking notes. Ctrl+Alt+N stops", 5)
+            self.show("Taking notes" + (f". {self.hot('meeting')} stops" if self.hot("meeting") else ""), 5)
 
     def _meeting_done(self):
         m = self.meeting

@@ -1,12 +1,13 @@
 """BolType's window: a side menu and one page per thing you can do."""
 import datetime
+import json
 import os
 import re
 import time
 
 from PySide6.QtCore import QRectF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QPainter
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox,
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QKeySequence, QPainter
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from . import drive, meeting, win
@@ -363,6 +364,7 @@ class Meetings(Page):
         extra.insert(0, row(self.knows, self.no_voice, None))
         extra.insert(0, row(label("When a call starts (Google Meet, Zoom, Teams and others):"), self.combo({"start": "Take notes by itself", "ask": "Remind me", "off": "Do nothing"}, "auto_meeting"), None))
         extra.append(row(label("Write summaries in"), self.combo(meeting.LANGUAGES, "summary_language"), label("\"Summarise again\" uses it for older meetings too.", "hint"), None))
+        extra.append(row(label("Write notes as"), self.combo({"meeting": "Meeting: decisions and to-do list", "lecture": "Lecture: key points, terms and questions"}, "notes_kind"), None))
         self.more = button("Options  \ue70d", self.options); self.more.setFont(QFont(["Segoe UI", "Segoe MDL2 Assets"], 10))
         self.box.addWidget(card(row(self.go, self.setup, None, self.more), self.status, name="hero"))
         self.extra = card(self.pc, *extra, self.to_drive, self.all_drive, row(self.where, button("Choose folder", self.folder, "small"), button("No folder", lambda: self.folder(""), "small")))
@@ -468,7 +470,7 @@ class Meetings(Page):
         elif m and m.problem:
             text = f"Something went wrong ({m.problem}). What was written down is saved."
         else:
-            text = {"start": "Starts by itself when a call starts.", "ask": "Reminds you when a call starts."}.get(self.store["auto_meeting"], "Press the button when a call starts.") + " Ctrl+Alt+N starts and stops it in any app." + ("" if self.c.engine.editor else " Summaries need your server.")
+            text = {"start": "Starts by itself when a call starts.", "ask": "Reminds you when a call starts."}.get(self.store["auto_meeting"], "Press the button when a call starts.") + (f" {self.c.hot('meeting')} starts and stops it in any app." if self.c.hot("meeting") else "") + ("" if self.c.engine.editor else " Summaries need your server.")
         if self.status.text() != text:
             self.status.setText(text)
 
@@ -558,6 +560,7 @@ class Meetings(Page):
             self.c.save_meeting(self.shown)
 
     def redo(self):
+        self.shown["kind"] = self.store["notes_kind"]
         self.reply.setText("Writing the summary…"); self.reply.show(); self.c.think(self.shown); self.fill()
 
     def ask(self):
@@ -788,9 +791,9 @@ class Rewrite(Page):
         self.try_ = QPlainTextEdit(placeholderText="Try it here: press the button and say, for example, \"write a message to Rahul that I will be ten minutes late\"."); self.try_.setMinimumHeight(110)
         self.name = QLineEdit(self.store["my_name"], placeholderText="Your name, to sign emails with (optional)"); self.name.editingFinished.connect(lambda: w.change("my_name", self.name.text().strip()))
         self.talk = button("Say what to write", self.start, "main"); w.c.changed.connect(self.state)
-        self.box.addWidget(card(label("Write something new", "head"), label(f"Click where the text should go, press Ctrl+Alt+W, say what you need, and tap {key}. An email takes about 10 seconds. Say \"email\" to get a subject and greeting; otherwise it writes a short message."
-                                     + ("" if w.c.keys.write or not w.c.keys.ready else " Ctrl+Alt+W is taken by another app: use Ctrl+Alt+X with nothing selected."), "hint"), self.try_, row(self.talk, self.name), name="hero"))
-        self.box.addWidget(card(label("Change selected text by voice", "head"), label(f"Select text, press Ctrl+Alt+X, say what to change, for example \"make this shorter\" or \"मराठीत कर\", and tap {self.store['key']}.", "hint")))
+        self.how, self.how_edit = label("", "hint"), label("", "hint")
+        self.box.addWidget(card(label("Write something new", "head"), self.how, self.try_, row(self.talk, self.name), name="hero"))
+        self.box.addWidget(card(label("Change selected text by voice", "head"), self.how_edit))
         self.saver = QTimer(self, singleShot=True, interval=600, timeout=self.save); self.rows = []
         grid = QGridLayout(); grid.setSpacing(12)
         self.box.addWidget(label("One-key changes for selected text", "head"))
@@ -807,6 +810,11 @@ class Rewrite(Page):
         on = bool(self.c.engine.editor)
         self.about.setText("Works in every app. Read the result before you send it." if on else "Switched off, because BolType uses only this laptop (Settings)." if self.store["only_here"] else "This needs your server.")
         self.talk.setEnabled(on)
+        write, change, key = self.c.hot("write"), self.c.hot("edit"), self.store["key"]
+        self.how.setText((f"Click where the text should go, press {write}, say what you need, and tap {key}." if write else "Its shortcut is off (Settings). The button below works.")
+                         + " An email takes about 10 seconds. Say \"email\" to get a subject and greeting; otherwise it writes a short message."
+                         + (f" {write} is taken by another app: choose another one in Settings." if self.c.keys.taken.get("write") else ""))
+        self.how_edit.setText(f"Select text, press {change}, say what to change, for example \"make this shorter\" or \"मराठीत कर\", and tap {key}." if change else "Its shortcut is off. Choose one in Settings.")
 
     def start(self):
         if self.c.phase == "idle":
@@ -886,10 +894,13 @@ class Settings(Page):
         self.drive_text = label("", "hint"); r = row(self.drive_text, button("Google Drive", lambda: DriveSetup(self).exec()), button("Meetings", lambda: w.go("Meetings"))); r.setStretch(0, 1)
         self.box.addWidget(card(label("Where your words are saved", "head"), r))
         w.c.drive_changed.connect(lambda _: self.fill())
+        self.key_edits, self.keys_error = [], ""
         self.keys = QGridLayout(); self.keys.setHorizontalSpacing(16); self.keys.setVerticalSpacing(8); self.keys.setColumnStretch(1, 1)
-        self.box.addWidget(card(label("Shortcuts", "head"), self.keys))
+        self.keys_hint = label("", "hint"); self.keys_hint.hide(); w.c.changed.connect(self.keys_state)
+        self.box.addWidget(card(label("Shortcuts", "head"), self.keys, self.keys_hint))
         self.keep = QCheckBox("Keep my dictations on this PC"); self.keep.setCursor(Qt.PointingHandCursor); self.keep.setChecked(self.store["keep_history"]); self.keep.toggled.connect(self.keeping)
         clear = button("Delete all history", self.forget); self.private = label("", "hint")
+        self.box.addWidget(card(label("Backup", "head"), label("Saves your settings, dictionary, corrections, snippets, rewrites and app styles to a file. Does not include dictations, notes, meetings, server or Drive data.", "hint"), row(button("Save a backup", self.save_backup), button("Load a backup", self.load_backup), None)))
         self.box.addWidget(card(label("Privacy", "head"), self.private, self.keep, row(clear, None)))
         about = (["Built with Indic-Transcribe-Flex from Bodhan AI / AI4Bharat (Indic Open Model License v1.0). Base model: Canary-1B-v2 by NVIDIA (CC-BY-4.0). Grammar, rewriting and summaries: Gemma 4 E2B by Google (Apache License 2.0), run by llama.cpp (MIT License)."] if getattr(c.engine, "links", (c.engine.remote,))[0] else [])
         self.box.addWidget(card(label("About", "head"), *[label(t, "hint") for t in about + ["Speech models on this PC: Shruti Hindi and Shruti Marathi by Udgam Labs, built on Cactus Whistle (Apache License 2.0). The idea follows SayPill by Universal Everything GmbH (PolyForm Shield License 1.0.0)."]]))
@@ -909,10 +920,63 @@ class Settings(Page):
         self.private.setText("Your voice goes encrypted to your own server, which turns it into text and stores nothing. English text, text you rewrite and meeting transcripts also go there. Without internet, this PC does the speech part. Sound is dropped as soon as it is text."
                              if server else "Your voice is turned into text on this PC and sent nowhere. Sound is dropped as soon as it is text.")
         self.drive_text.setText("On this PC, and in the folder \"BolType notes\" in your Google Drive." if self.c.drive.connected else "On this PC. Google Drive isn't connected.")
+        self.keys_state()
+        if any(e.hasFocus() for e in self.key_edits):
+            return
+        self.key_edits = []
         empty(self.keys)
-        for i, (k, what) in enumerate(((f"Hold {key}", "Dictate"), (f"{key} twice", "Hands-free; tap once to stop"), ("Esc", "Throw it away"), ("Ctrl + Alt + N", "Start or stop meeting notes"), ("Ctrl + Alt + W", "Say what you need, and it writes it"),
-                                       ("Ctrl + Alt + X", "Change the selected text by voice"), ("Ctrl + Alt + Z", "Type the last dictation again"), ("Ctrl + Shift + Alt + 1 to 4", "Rewrite the selected text"))):
-            cap = label(k, "key"); cap.setWordWrap(False); self.keys.addWidget(cap, i, 0, Qt.AlignLeft); self.keys.addWidget(label(what), i, 1)
+        rows = ((f"Hold {key}", "Dictate", None), (f"{key} twice", "Hands-free; tap once to stop", None), ("Esc", "Throw it away", None),
+                ("", "Start or stop meeting notes", "meeting"), ("", "Say what you need, and it writes it", "write"),
+                ("", "Change the selected text by voice", "edit"), ("", "Type the last dictation again", "again"),
+                ("Ctrl + Shift + Alt + 1 to 4", "Rewrite the selected text", None))
+        for i, (k, what, action) in enumerate(rows):
+            if action:
+                cur = win.shortcut(self.store, action)
+                edit = QKeySequenceEdit(QKeySequence(cur)); edit.setMaximumSequenceLength(1); edit.setClearButtonEnabled(True); edit.setFixedWidth(190); edit.setToolTip("Click here and press the new keys. Empty: switched off")
+                edit.editingFinished.connect(lambda a=action, e=edit: self.set_shortcut(a, e))
+                self.key_edits.append(edit)
+                self.keys.addWidget(edit, i, 0, Qt.AlignLeft)
+                if cur != win.SHORTCUTS[action]:
+                    self.keys.addWidget(button("Default", lambda a=action: self.reset_shortcut(a), "small", win.SHORTCUTS[action]), i, 2)
+            else:
+                cap = label(k, "key"); cap.setWordWrap(False); self.keys.addWidget(cap, i, 0, Qt.AlignLeft)
+            self.keys.addWidget(label(what), i, 1)
+
+    def keys_state(self):
+        taken = [win.shortcut(self.store, a) for a in ("meeting", "write", "edit", "again") if self.c.keys.taken.get(a)]
+        hint = self.keys_error or ("Another app is already using: " + ", ".join(taken) + "." if taken else "")
+        self.keys_hint.setText(hint); self.keys_hint.setVisible(bool(hint))
+
+    def set_shortcut(self, action, edit):
+        text = edit.keySequence().toString(QKeySequence.PortableText)
+        old = win.shortcut(self.store, action)
+        if text == old:
+            return
+        edit.clearFocus()
+        parsed = win.parse_shortcut(text) if text else None
+        if text and not parsed:
+            edit.setKeySequence(QKeySequence(old))
+            self.keys_error = "Use at least two of Ctrl, Alt, Shift plus A-Z, 0-9 or F1-F12 (no Win, and not Ctrl+Shift+Alt+1 to 4)."
+            self.keys_hint.setText(self.keys_error); self.keys_hint.show()
+            return
+        if parsed and any(a != action and win.parse_shortcut(win.shortcut(self.store, a)) == parsed for a in win.SHORTCUTS):
+            edit.setKeySequence(QKeySequence(old))
+            self.keys_error = f"{text} is already used by another BolType shortcut."
+            self.keys_hint.setText(self.keys_error); self.keys_hint.show()
+            return
+        self.keys_error = ""
+        d = dict(self.store["shortcuts"]); d[action] = text
+        self.w.change("shortcuts", d)
+        QTimer.singleShot(0, self.fill)
+
+    def reset_shortcut(self, action):
+        self.keys_error = ""
+        if any(a != action and win.shortcut(self.store, a) == win.SHORTCUTS[action] for a in win.SHORTCUTS):
+            self.keys_error = f"{win.SHORTCUTS[action]} is already used by another BolType shortcut."
+            return self.keys_state()
+        d = dict(self.store["shortcuts"]); d.pop(action, None)
+        self.w.change("shortcuts", d)
+        QTimer.singleShot(0, self.fill)
 
     def test(self):
         """Listens for five seconds and shows how loud it is. The sound is dropped."""
@@ -950,6 +1014,33 @@ class Settings(Page):
     def forget(self):
         if QMessageBox.question(self, "Delete all history?", "All saved dictations are deleted for good. Meetings and notes stay.") == QMessageBox.Yes:
             self.store.forget()
+
+    def save_backup(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Save a backup", "BolType backup.json", "JSON files (*.json)")
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(self.store.backup(), f, ensure_ascii=False, indent=1)
+        except OSError as e:
+            QMessageBox.warning(self, "Couldn't save backup", str(e))
+
+    def load_backup(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Load a backup", "", "JSON files (*.json)")
+        if not path:
+            return
+        if QMessageBox.question(self, "Load a backup?", "Your settings will be replaced by the backup. Dictionary, corrections, snippets and leave-out lists will be merged.") != QMessageBox.Yes:
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Couldn't load backup", str(e))
+            return
+        if not self.store.restore(data):
+            QMessageBox.warning(self, "Couldn't load backup", "This file is not a valid BolType backup.")
+            return
+        QMessageBox.information(self, "Backup loaded", "Restart BolType to see everything: right-click the pill, Quit BolType, then open it again.")
 
 
 class Window(QWidget):
@@ -1003,6 +1094,8 @@ class Window(QWidget):
             self.scheme()
         if name == "key":
             self.c.handle("cancel"); self.c.keys.set_key(win.KEYS[value])
+        if name == "shortcuts":
+            self.c.keys.set_shortcuts(value)
         if name == "keep_history" and not value:
             self.c.store.forget()
         self.c.changed.emit()

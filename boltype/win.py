@@ -17,6 +17,43 @@ advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 
 KEYS = {"Right Ctrl": 0xA3, "Right Alt": 0xA5, "F8": 0x77, "F9": 0x78, "Pause": 0x13}
 MODIFIERS = (0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C)
+SHORTCUTS = {"again": "Ctrl+Alt+Z", "edit": "Ctrl+Alt+X", "write": "Ctrl+Alt+W", "meeting": "Ctrl+Alt+N"}
+HOTKEYS = {"again": 1, "edit": 2, "write": 9, "meeting": 10}
+
+
+def parse_shortcut(text):
+    """Turn e.g. 'Ctrl+Alt+Z' into (modifiers, vk), or None if not allowed."""
+    parts = [p.strip().lower() for p in (text or "").split("+") if p.strip()]
+    if len(parts) < 3:
+        return None
+    mods, key = 0, None
+    for p in parts:
+        bit = {"ctrl": 2, "control": 2, "alt": 1, "shift": 4}.get(p)
+        if bit:
+            if mods & bit:
+                return None
+            mods |= bit
+        elif p in ("win", "meta", "super") or key is not None:
+            return None
+        else:
+            key = p.upper()
+    if not key or bin(mods).count("1") < 2:
+        return None
+    if len(key) == 1 and ("A" <= key <= "Z" or "0" <= key <= "9"):
+        vk = ord(key)
+    elif key.startswith("F") and key[1:].isdigit() and 1 <= int(key[1:]) <= 12:
+        vk = 0x6F + int(key[1:])
+    else:
+        return None
+    if mods == 7 and vk in (0x31, 0x32, 0x33, 0x34):  # reserved for rewrites
+        return None
+    return mods, vk
+
+
+def shortcut(store, action):
+    """Current shortcut text for an action, or '' if switched off."""
+    saved = store["shortcuts"]
+    return saved[action] if action in saved else SHORTCUTS[action]
 
 
 class RAWDEVICE(ctypes.Structure):
@@ -55,6 +92,8 @@ user32.RegisterRawInputDevices.argtypes = [ctypes.POINTER(RAWDEVICE), w.UINT, w.
 user32.GetRawInputData.argtypes = [w.HANDLE, w.UINT, w.LPVOID, ctypes.POINTER(w.UINT), w.UINT]
 user32.DefWindowProcW.argtypes, user32.DefWindowProcW.restype = [w.HWND, w.UINT, w.WPARAM, w.LPARAM], ctypes.c_ssize_t
 user32.RegisterHotKey.argtypes = [w.HWND, ctypes.c_int, w.UINT, w.UINT]
+user32.UnregisterHotKey.argtypes = [w.HWND, ctypes.c_int]
+user32.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 user32.GetWindowTextW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
 user32.SendInput.argtypes, user32.SendInput.restype = [w.UINT, ctypes.POINTER(INPUT), ctypes.c_int], w.UINT
 user32.GetForegroundWindow.restype = w.HWND
@@ -76,24 +115,42 @@ class KeyListener:
     """Notices the dictation key. Windows sends BolType a copy of each key press after the fact (raw input), so BolType can't
     delay or block the keyboard, even when it is busy or stuck. Other keys are only compared with Esc, never stored or sent."""
 
-    def __init__(self, vk, on_action):
+    def __init__(self, vk, on_action, shortcuts=None):
         self.vk, self.on_action, self.machine, self.lock = vk, on_action, KeyMachine(), threading.RLock()
+        self.shortcuts, self.hwnd, self.taken = dict(shortcuts or {}), None, {}
         self.typed_since = True  # another key was pressed since the last dictation
         self.ready = self.again = False
         self.rewrites, self.write, self.meeting = [], False, False
         threading.Thread(target=self._run, daemon=True, name="keys").start()
 
+    def _register(self):
+        with self.lock:
+            sc = dict(self.shortcuts)
+        ok, taken = {}, {}
+        for action, hid in HOTKEYS.items():
+            user32.UnregisterHotKey(self.hwnd, hid)
+            text = sc[action] if action in sc else SHORTCUTS[action]
+            parsed = parse_shortcut(text) if text else None
+            if parsed:
+                mods, vk = parsed
+                ok[action] = bool(user32.RegisterHotKey(self.hwnd, hid, mods | 0x4000, vk))
+                if not ok[action]:
+                    taken[action] = True
+            else:
+                ok[action] = False
+        self.again, self.write, self.meeting, self.taken = ok.get("again", False), ok.get("write", False), ok.get("meeting", False), taken
+
     def _run(self):
-        hwnd = user32.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, w.HWND(-3), None, None, None)  # receives messages, never visible
-        device = RAWDEVICE(1, 6, 0x100, hwnd)  # keyboards, also while another app is in front
+        self.hwnd = user32.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, w.HWND(-3), None, None, None)  # receives messages, never visible
+        device = RAWDEVICE(1, 6, 0x100, self.hwnd)  # keyboards, also while another app is in front
         self.ready = bool(user32.RegisterRawInputDevices(ctypes.byref(device), 1, ctypes.sizeof(device)))
-        self.again = bool(user32.RegisterHotKey(hwnd, 1, 0x4003, 0x5A))  # Ctrl+Alt+Z, unless another app has it
-        user32.RegisterHotKey(hwnd, 2, 0x4003, 0x58)  # Ctrl+Alt+X
-        self.write = bool(user32.RegisterHotKey(hwnd, 9, 0x4003, 0x57))  # Ctrl+Alt+W
-        self.meeting = bool(user32.RegisterHotKey(hwnd, 10, 0x4003, 0x4E))  # Ctrl+Alt+N
-        self.rewrites = [i for i in range(4) if user32.RegisterHotKey(hwnd, 3 + i, 0x4007, 0x31 + i)]  # Ctrl+Shift+Alt+1 to 4
+        self._register()
+        self.rewrites = [i for i in range(4) if user32.RegisterHotKey(self.hwnd, 3 + i, 0x4007, 0x31 + i)]  # Ctrl+Shift+Alt+1 to 4
         msg = w.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == 0x8000:
+                self._register()
+                self.on_action("shortcuts")
             if msg.message == 0x312:
                 self.on_action({1: "again", 2: "edit", 9: "write", 10: "meeting"}.get(msg.wParam, f"rewrite{msg.wParam - 3}"))
             if msg.message == 0xFF:
@@ -137,6 +194,13 @@ class KeyListener:
     def set_key(self, vk):
         with self.lock:
             self.vk, self.machine = vk, KeyMachine()
+
+    def set_shortcuts(self, d):
+        with self.lock:
+            self.shortcuts = dict(d)
+            hwnd = self.hwnd
+        if hwnd:
+            user32.PostMessageW(hwnd, 0x8000, 0, 0)
 
 
 # ---- typing
@@ -311,7 +375,7 @@ def start_with_windows(on):
                 pass
 
 
-VERSION = "25"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "26"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]

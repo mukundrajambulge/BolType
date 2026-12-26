@@ -206,7 +206,7 @@ class Keys(unittest.TestCase):
         class R:
             lock = __import__("threading").Lock(); parts = []; heard = time.time() + 99
             def stop(self): pass
-        s = {"mode": "auto", "leave_out": [], "corrections": [], "dictionary": [], "roman": False, "summary_language": "English"}; r = R(); r.parts = [np.random.default_rng(1).normal(0, .1, 16000 * 14).astype(np.float32)]
+        s = {"mode": "auto", "leave_out": [], "corrections": [], "dictionary": [], "roman": False, "summary_language": "English", "notes_kind": "meeting"}; r = R(); r.parts = [np.random.default_rng(1).normal(0, .1, 16000 * 14).astype(np.float32)]
         m = M.Meeting(tempfile.mkdtemp(), E(), s, lambda: r, False, lambda: False, lambda: None); m.stop(m.began + 12); m.thread.join(10)
         self.assertEqual((m.state, m.problem, m.data["seconds"]), ("done", "", 12)); self.assertAlmostEqual(sum(q[0] for q in E.asked), 12, delta=.2); self.assertTrue(all(l["at"] < 12 for l in m.data["lines"]))
         self.assertEqual(E.asked[-1][1], "mr" if E.asked[-1][0] < 3 else None)
@@ -223,7 +223,7 @@ class Keys(unittest.TestCase):
         class R:
             lock = threading.Lock(); parts = []; heard = time.time() + 99
             def stop(self): pass
-        m = M.Meeting.__new__(M.Meeting); m.engine, m.settings, m.busy, m.changed = E(), {"mode": "auto", "leave_out": [], "corrections": [], "dictionary": [], "roman": False, "summary_language": "English"}, lambda: False, lambda: None
+        m = M.Meeting.__new__(M.Meeting); m.engine, m.settings, m.busy, m.changed = E(), {"mode": "auto", "leave_out": [], "corrections": [], "dictionary": [], "roman": False, "summary_language": "English", "notes_kind": "meeting"}, lambda: False, lambda: None
         m.folder, m.data, m.heard, m.loop, m.language, m.recent = tempfile.mkdtemp(), {"id": "x", "lines": []}, [], None, {}, []
         S = 16000; me, guest = np.full(8 * S, .1, np.float32), np.full(40 * S, .9, np.float32)
         for at, x in ((0, me), (8 * S, guest[:4 * S]), (12 * S, me), (20 * S, guest)): m.recent.append(("You", at, x)); m._piece("You", at, x, True)
@@ -243,7 +243,7 @@ class Keys(unittest.TestCase):
             def silent(self, x): return False
             def turns(self, x): return []
             def transcribe(self, x, mode, language=None): time.sleep(.3); m.reopened = 0; return "word", "en"
-        m = M.Meeting.__new__(M.Meeting); m.__init__(tempfile.mkdtemp(), E(), {"mode": "auto", "leave_out": [], "corrections": [], "dictionary": [], "roman": False, "summary_language": "English"}, R, False, lambda: False, lambda: None)
+        m = M.Meeting.__new__(M.Meeting); m.__init__(tempfile.mkdtemp(), E(), {"mode": "auto", "leave_out": [], "corrections": [], "dictionary": [], "roman": False, "summary_language": "English", "notes_kind": "meeting"}, R, False, lambda: False, lambda: None)
         m.stop(m.began + 25); m.thread.join(15); self.assertEqual((m.state, m.problem, len(opened)), ("done", "", 1)); self.assertFalse(opened[0].on); self.assertTrue(m.data["lines"])
     def test_my_voice(self):
         import tempfile
@@ -309,6 +309,21 @@ class Text(unittest.TestCase):
             self.assertEqual(enter_said(a), (b, True))
         for a in ("press enter to start", "the enterprise", "please enter", "compress enter", "you press entering"):
             self.assertEqual(enter_said(a), (a, False))
+    def test_shortcuts(self):
+        from boltype.win import parse_shortcut
+        self.assertEqual([parse_shortcut(x) for x in ("Ctrl+Alt+Z", "Ctrl+Shift+F9", "Alt+Shift+5")], [(3, 0x5A), (6, 0x78), (5, 0x35)])
+        for x in ("", "Z", "Ctrl+Z", "Win+Ctrl+Z", "Ctrl+Alt", "Ctrl+Shift+Alt+2", "Ctrl+Alt+F13", "Ctrl+Alt+Del", "Ctrl+Alt+Z, Ctrl+Alt+X", "Ctrl+Alt+é"):
+            self.assertIsNone(parse_shortcut(x), x)
+    def test_backup(self):
+        import json, tempfile
+        from boltype.app import Store
+        a, b = Store(tempfile.mkdtemp()), Store(tempfile.mkdtemp())
+        a.data.update(dictionary=["Pune"], corrections=[["git hub", "GitHub"]], theme="dark", shortcuts={"again": "Ctrl+Shift+Q"}, copy_to="C:/secret", drive=True); b.data["dictionary"] = ["Latur"]
+        d = json.loads(json.dumps(a.backup())); self.assertNotIn("secret", json.dumps(d)); self.assertTrue(b.restore(d))
+        self.assertEqual((b["dictionary"], b["corrections"], b["theme"], b["shortcuts"]), (["Latur", "Pune"], [["git hub", "GitHub"]], "dark", {"again": "Ctrl+Shift+Q"}))
+        for bad in ([], {}, {"boltype": 1}, {"boltype": 1, "settings": []}):
+            self.assertFalse(b.restore(bad))
+        before = json.dumps(b.data); b.restore({"boltype": 1, "settings": {"mode": "xx", "key": "Q", "dictionary": [1], "corrections": [["a"]], "shortcuts": {"again": 5}, "styles": {"chat": None}, "roman": "yes", "drive": True}}); self.assertEqual(json.dumps(b.data), before)
     def test_find_meetings(self):
         from boltype.meeting import folders, search
         d = lambda t, f, s: {"title": t, "folder": f, "summary": "", "notes": "", "lines": [{"who": "You", "text": s}]}

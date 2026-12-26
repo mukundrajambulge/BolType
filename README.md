@@ -20,6 +20,9 @@ Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed
 - **Say "press enter"** at the end and BolType presses Enter after typing (off until you switch it on in Settings; never in a terminal).
 - **Meetings** can go into folders and be searched, and summaries can be written in English, Marathi or Hindi (Meetings page > Options).
 - **Only this laptop:** Settings > Where speech becomes text. Nothing goes to the server then; AI writing, grammar and summaries are off.
+- **Your own shortcuts:** Settings > Shortcuts. Click a box and press the new keys; empty means off.
+- **Lecture notes:** Meetings > Options > Write notes as. Key points, terms, homework and exams, and questions to revise instead of decisions and to-dos.
+- **Backup:** Settings > Backup saves your dictionary, corrections, snippets and settings in a file for another laptop, without dictations, notes or server data.
 - **Insights:** words per day, speed, time saved. Home keeps your last dictations, with your exact words before clean-up.
 - English grammar is fixed by Gemma 4 on your server; an answer that is more than a correction is thrown away. Marathi and Hindi stay as spoken.
 - **Styles:** formal in email, casual in chats, your choice at work and elsewhere. The app or website in front decides; other apps can be assigned on the Style page.
