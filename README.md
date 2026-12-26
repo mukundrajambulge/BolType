@@ -1,4 +1,6 @@
-# BolType
+# Lekhani
+
+Lekhani was called BolType until version 33
 
 Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed into the app you are using. Windows only.
 
@@ -11,17 +13,17 @@ Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed
 - **Misheard names** from your Dictionary are corrected from the meaning of the sentence ("run it on kegel, the GPU is free" becomes Kaggle; "kegel exercises" stays). This needs the server; one word takes about half a second.
 - Try again on Home or in the pill menu copies a fresh transcript of the last recording.
 - Ctrl+Alt+L switches between Auto, Marathi + English, Hindi + English and English. PyCharm also uses Ctrl+Alt+L. Change it under Settings > Shortcuts.
-- **Your voice:** if you switch it on (Meetings page), BolType learns your voice from your dictations and marks you as "You" in call notes. Only numbers are kept, encrypted, on this PC; one button deletes them.
-- **Calls:** notes start and stop by themselves with a Google Meet, Zoom, Teams or other call; Meetings page to change that. BolType only asks Windows which program uses the microphone.
+- **Your voice:** if you switch it on (Meetings page), Lekhani learns your voice from your dictations and marks you as "You" in call notes. Only numbers are kept, encrypted, on this PC; one button deletes them.
+- **Calls:** notes start and stop by themselves with a Google Meet, Zoom, Teams or other call; Meetings page to change that. Lekhani only asks Windows which program uses the microphone.
 - **Meetings:** Ctrl+Alt+N starts and stops note taking in any app. It writes down your microphone and what the PC plays, live, then makes a title, summary, decisions and to-do list. You can add your own notes, ask questions about it, copy it or save it as a file.
 - Notes can go to your own Telegram chat (through your bot on the server, `server/send.py`) or as a copy into a folder, for example one that Google Drive syncs.
-- Or into the folder "BolType notes" in your own Google Drive (`boltype/drive.py`): install Google's Drive app, sign in there, and press Connect Google Drive on the Meetings page. Without that app you can connect with your own Google key instead.
+- Or into the folder "Lekhani notes" in your own Google Drive (existing "BolType notes" folders are reused) (`boltype/drive.py`): install Google's Drive app, sign in there, and press Connect Google Drive on the Meetings page. Without that app you can connect with your own Google key instead.
 - **Speakers:** notes tell the voices apart (You, Speaker 1, Speaker 2); press a name on the Meetings page to change it. Voice prints are never saved.
 - **Quiet speech:** a small voice model decides whether somebody speaks when it is about as soft as the room.
 - With Google Drive connected, everything you dictate also goes there, one document per day, and the Notes page as another. Switch it off on the Meetings page.
 - **Snippets:** say a short phrase, a whole text is typed. **Rewrite:** select text and press Ctrl+Shift+Alt+1 to 4.
 - **Learns from you:** fix a wrong word in the text after dictating (or press Correct on Home) and it is written right from then on. Real words such as "cloud" are only suggested, under Dictionary. It reads the text box it typed into for up to 90 seconds, on this PC only, never password boxes.
-- **Say "press enter"** at the end and BolType presses Enter after typing (off until you switch it on in Settings; never in a terminal).
+- **Say "press enter"** at the end and Lekhani presses Enter after typing (off until you switch it on in Settings; never in a terminal).
 - **Meetings** can go into folders and be searched, and summaries can be written in English, Marathi or Hindi (Meetings page > Options).
 - **Ask all your meetings:** searches saved meetings or the selected folder, answers with meeting links, and shows the passages if your server is unavailable.
 - **What did I miss?:** catch up on the last 5 minutes, 15 minutes, or the whole meeting while notes are still being taken.
@@ -33,7 +35,7 @@ Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed
 - **Dictionary:** also matches names heard split, joined or in the other script (for example "git hub" or "गिट हब" → "GitHub").
 - **Paragraphs & spoken lists:** long dictations split into paragraphs outside chats (Style > Clean-up), and "first ... second ... third ..." (also Marathi/Hindi) becomes a numbered list.
 - The pill warns during dictation when the microphone sends no sound or is very quiet.
-- If a microphone drops out, BolType switches to another input and keeps the sound already recorded for your dictation or meeting.
+- If a microphone drops out, Lekhani switches to another input and keeps the sound already recorded for your dictation or meeting.
 - Settings > Speaking marks the microphone in use.
 - **Quiet while dictating:** mutes other apps while you dictate (Settings > Speaking); stays off during calls and meetings.
 - **Names from the screen:** spells names the way they appear in the box you write in, read on this PC only and never saved (Dictionary).
@@ -51,9 +53,9 @@ There is no .exe because Smart App Control in Windows blocks programs without a 
 
 ## Where speech becomes text
 - **With `server.json`** next to `BolType.py`: sound goes over SSH to your own server, where a bigger model (Indic-Transcribe-Flex) writes the text.
-  Nothing is stored there, no port is opened, and the worker ends when BolType hangs up (after the idle time in the settings). Format: `{"host": "ubuntu@1.2.3.4", "key": "C:/Users/me/.ssh/key"}`.
+  Nothing is stored there, no port is opened, and the worker ends when Lekhani hangs up (after the idle time in the settings). Format: `{"host": "ubuntu@1.2.3.4", "key": "C:/Users/me/.ssh/key"}`.
 - **Without it, or when the server can't be reached:** the two small Shruti models on this PC do it, offline.
-- To keep everything on this PC, choose "Only this laptop" in Settings, or delete `server.json` and restart BolType.
+- To keep everything on this PC, choose "Only this laptop" in Settings, or delete `server.json` and restart Lekhani.
 - Server folder `~/boltype-asr`: `worker.py`, `editor.py` and `send.py` (from `server/`), `gemma.gguf`, `llama/`, `flex.gguf`, transcribe.cpp 0.6.0 in `tc/`, Python packages in `venv/`.
 
 ## Code

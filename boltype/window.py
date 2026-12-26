@@ -1,4 +1,4 @@
-"""BolType's window: a side menu and one page per thing you can do."""
+"""Lekhani's window: a side menu and one page per thing you can do."""
 import datetime
 import json
 import os
@@ -305,7 +305,7 @@ class Home(Page):
             if h.get("raw"):
                 r = QPushButton("Copy my exact words", objectName="small"); r.setCursor(Qt.PointingHandCursor); r.clicked.connect(lambda _=False, b=r, t=h["raw"]: copy(t, b)); tools.append(r)
             n = QPushButton("To notes", objectName="small"); n.setCursor(Qt.PointingHandCursor); n.clicked.connect(lambda _=False, b=n, h=h: self.to_notes(h, b)); tools.append(n)
-            tools += [button("Correct", lambda h=h: self.correct(h), "small", "Fix a word here and BolType learns it"), b, button("Delete", lambda h=h: (self.store.drop(h), self.history()), "small")]
+            tools += [button("Correct", lambda h=h: self.correct(h), "small", "Fix a word here and Lekhani learns it"), b, button("Delete", lambda h=h: (self.store.drop(h), self.history()), "small")]
             if self.editing is h:
                 box = QPlainTextEdit(h["text"]); box.setFixedHeight(96); self.list.addWidget(card(box, row(None, button("Cancel", lambda: self.correct(None), "small"), button("Save", lambda h=h, box=box: self.corrected(h, box), "main"))))
                 QTimer.singleShot(0, box, box.setFocus)
@@ -348,9 +348,9 @@ def nice_day(text):
 
 class DriveSetup(QDialog):
     """Connects Google Drive. The user signs in at Google, in their own browser."""
-    STEPS = (("Make a project. Name it BolType and press Create.", "https://console.cloud.google.com/projectcreate"),
+    STEPS = (("Make a project. Name it Lekhani and press Create.", "https://console.cloud.google.com/projectcreate"),
              ("Switch on the Google Drive API: press Enable.", "https://console.cloud.google.com/apis/library/drive.googleapis.com"),
-             ("Press Get started. App name: BolType, your email, Audience: External.", "https://console.cloud.google.com/auth/overview"),
+             ("Press Get started. App name: Lekhani, your email, Audience: External.", "https://console.cloud.google.com/auth/overview"),
              ("Press Publish app. Otherwise Google signs you out every 7 days.", "https://console.cloud.google.com/auth/audience"),
              ("Press Create client, choose Desktop app, then Create and Download JSON.", "https://console.cloud.google.com/auth/clients"))
 
@@ -364,7 +364,7 @@ class DriveSetup(QDialog):
         self.one, self.two = label("1.  Install Google's Drive app", "head"), label("2.  Open it and sign in with your Google account", "head")
         self.get, self.app = button("Get it from Google", lambda: QDesktopServices.openUrl(QUrl("https://www.google.com/drive/download/")), "main"), button("Open Google Drive", self.open_app, "main")
         self.accounts = QVBoxLayout()
-        three = label("3.  Nothing more. BolType sees your Drive, makes the folder \"BolType notes\" and connects.", "head")
+        three = label("3.  Nothing more. Lekhani sees your Drive, sets up its notes folder and connects.", "head")
         first, second = row(self.one, self.get), row(self.two, self.app); first.setStretch(0, 1); second.setStretch(0, 1)
         self.easy = card(first, second, three, self.accounts, name="hero"); box.addWidget(self.easy)
         lines = [row(label(f"{i}.  {text}"), button("Open", lambda u=url: QDesktopServices.openUrl(QUrl(u)), "small")) for i, (text, url) in enumerate(self.STEPS, 1)]
@@ -387,8 +387,8 @@ class DriveSetup(QDialog):
     def state(self, problem=""):
         on, folder = self.c.drive.connected, self.c.drive.folder
         self.head.setText("Google Drive is connected" if on else "Connect Google Drive")
-        self.note.setText(problem or ("Everything goes to the folder \"BolType notes\" in your Drive: your dictations, one document per day, your notes and your meetings." if on else
-                                      "You do this once. BolType only writes into its own folder."))
+        self.note.setText(problem or ("Save to your notes folder in Google Drive: your dictations, one document per day, your notes and your meetings." if on else
+                                      "You do this once. Lekhani only writes into its own folder."))
         installed = bool(drive.drive_app())
         self.one.setText("1.  Google's Drive app is installed  \u2713" if installed else "1.  Install Google's Drive app"); self.get.setVisible(not installed); self.app.setVisible(installed)
         self.easy.setVisible(not on); self.others.setVisible(not on); self.steps.setVisible(not on and self.steps.isVisible())
@@ -425,13 +425,13 @@ class DriveSetup(QDialog):
         self.steps.setVisible(not self.steps.isVisible()); QTimer.singleShot(0, self, self.adjustSize)
 
     def show_folder(self):
-        QDesktopServices.openUrl(QUrl.fromLocalFile(self.c.drive.folder) if self.c.drive.folder else QUrl("https://drive.google.com/drive/search?q=BolType%20notes"))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self.c.drive.folder) if self.c.drive.folder else QUrl("https://drive.google.com/drive/search?q=notes"))
 
     def sign_in(self):
         path = QFileDialog.getOpenFileName(self, "The JSON file from Google", os.path.join(os.path.expanduser("~"), "Downloads"), "JSON (*.json)")[0]
         if path:
             self.go.setEnabled(False)
-            self.note.setText("Sign in at Google in your browser and allow access. If Google says the app isn't verified, that is your own BolType: choose Advanced, then Go to BolType.")
+            self.note.setText("Sign in at Google in your browser and allow access. If Google says the app isn't verified, choose Advanced, then continue to the app name you set in Google Cloud.")
             self.c.connect_drive(path, lambda: self.stopped)
 
     def done_(self, problem):
@@ -688,7 +688,7 @@ class Meetings(Page):
     def redo(self, language=None):
         if self.shown and self.again.isEnabled():
             self.save_now()
-            kind = "meeting" if language else self.store["notes_kind"]
+            kind = self.shown.get("kind", "meeting") if language else self.store["notes_kind"]
             self.reply.setText("Writing the summary…"); self.reply.show()
             self.c.rewrite_meeting(self.shown, language or self.store["summary_language"], kind); self.fill()
 
@@ -743,7 +743,7 @@ class Meetings(Page):
                     with open(path, "w", encoding="utf-8") as f:
                         f.write(meeting.markdown(d))
                 except OSError as e:
-                    QMessageBox.warning(self, "BolType", f"Couldn't save it there: {e.strerror}")
+                    QMessageBox.warning(self, "Lekhani", f"Couldn't save it there: {e.strerror}")
 
     def delete(self):
         d = self.shown
@@ -877,10 +877,10 @@ class Pairs(Page):
 
 class Dictionary(Pairs):
     def __init__(self, w):
-        super().__init__(w, "Dictionary", "Teach BolType your names and words.")
+        super().__init__(w, "Dictionary", "Teach Lekhani your names and words.")
         self.lessons = QVBoxLayout(); self.lessons.setSpacing(4)
         self.box.addWidget(card(label("Learned from you", "head"), self.check("learn", "Learn when I fix a word right after dictating"),
-                                label("BolType looks at the text box it typed into for up to 90 seconds, on this PC only and never in password boxes.", "hint"),
+                                label("Lekhani looks at the text box it typed into for up to 90 seconds, on this PC only and never in password boxes.", "hint"),
                                 self.check("screen_names", "Spell names the way they appear in the text I'm writing in"),
                                 label("Read only on this PC and never saved.", "hint"), self.lessons))
         self.table("Names and special words", "Spelled your way. Words that sound the same are replaced.", "dictionary", ["Kubernetes"], "Add")
@@ -926,7 +926,7 @@ class Style_(Page):
             self.box.addWidget(card(row(label(title, "head"), None), *([label(about, "hint")] if about else []), r))
         self.box.addWidget(label("Formal and casual change English wording only; in Hindi and Marathi they change the full stop. AI writing follows them in every language.", "hint"))
         self.apps = QVBoxLayout(); self.apps.setSpacing(6)
-        self.box.addWidget(card(label("Your apps", "head"), label("Apps you dictated into since BolType started. Choose what kind each one is.", "hint"), self.apps))
+        self.box.addWidget(card(label("Your apps", "head"), label("Apps you dictated into since Lekhani started. Choose what kind each one is.", "hint"), self.apps))
         checks = [self.check("clean", 'Leave out "uh", "um", "अं" and stuttered words; "2, actually 3" writes 3')]
         if w.c.engine.editor or self.store["only_here"]:
             checks.append(self.check("grammar", "Fix the grammar of English sentences (takes 1 to 4 seconds longer)"))
@@ -977,7 +977,7 @@ class Rewrite(Page):
 
     def fill(self):
         on = bool(self.c.engine.editor)
-        self.about.setText("Works in every app. Read the result before you send it." if on else "Switched off, because BolType uses only this laptop (Settings)." if self.store["only_here"] else "This needs your server.")
+        self.about.setText("Works in every app. Read the result before you send it." if on else "Switched off, because Lekhani uses only this laptop (Settings)." if self.store["only_here"] else "This needs your server.")
         self.talk.setEnabled(on)
         write, change, key = self.c.hot("write"), self.c.hot("edit"), self.store["key"]
         self.how.setText((f"Click where the text should go, press {write}, say what you need, and tap {key}." if write else "Its shortcut is off (Settings). The button below works.")
@@ -1084,7 +1084,7 @@ class Settings(Page):
         extra.addWidget(card(label("Shortcuts", "head"), self.keys, self.keys_hint))
         extra.addWidget(card(label("Backup", "head"), label("Saves your settings, dictionary, corrections, snippets, rewrites and app styles to a file. Does not include dictations, notes, meetings, server or Drive data.", "hint"), row(button("Save a backup", self.save_backup), button("Load a backup", self.load_backup), None)))
         about = (["Built with Indic-Transcribe-Flex from Bodhan AI / AI4Bharat (Indic Open Model License v1.0). Base model: Canary-1B-v2 by NVIDIA (CC-BY-4.0). Grammar, rewriting and summaries: Gemma 4 E2B by Google (Apache License 2.0), run by llama.cpp (MIT License)."] if getattr(c.engine, "links", (c.engine.remote,))[0] else [])
-        extra.addWidget(card(label("About", "head"), *[label(t, "hint") for t in about + ["Speech models on this PC: Shruti Hindi and Shruti Marathi by Udgam Labs, built on Cactus Whistle (Apache License 2.0). The idea follows SayPill by Universal Everything GmbH (PolyForm Shield License 1.0.0)."]]))
+        extra.addWidget(card(label("About", "head"), label("Lekhani (लेखणी)", "hint"), *[label(t, "hint") for t in about + ["Speech models on this PC: Shruti Hindi and Shruti Marathi by Udgam Labs, built on Cactus Whistle (Apache License 2.0). The idea follows SayPill by Universal Everything GmbH (PolyForm Shield License 1.0.0)."]]))
         self.box.addWidget(self.extra); self.extra.hide()
         self.box.addStretch()
 
@@ -1120,11 +1120,11 @@ class Settings(Page):
     def fill(self):
         key = self.store["key"]
         server = bool(getattr(self.c.engine, "links", (self.c.engine.remote,))[0]) and not self.store["only_here"]  # the engine itself changes a moment later
-        self.place.setText("Without internet BolType switches to this laptop by itself. Then dictation, notes and voices work, but not AI writing, grammar and summaries." if server else
+        self.place.setText("Without internet Lekhani switches to this laptop by itself. Then dictation, notes and voices work, but not AI writing, grammar and summaries." if server else
                            "Dictation, meeting transcripts and voices work without internet. AI writing, grammar and summaries need your server, so they are off.")
         self.private.setText("Your voice goes encrypted to your own server, which turns it into text and stores nothing. English text, text you rewrite and meeting transcripts also go there. Without internet, this PC does the speech part. Sound is dropped as soon as it is text."
                              if server else "Your voice is turned into text on this PC and sent nowhere. Sound is dropped as soon as it is text.")
-        self.drive_text.setText("On this PC, and in the folder \"BolType notes\" in your Google Drive." if self.c.drive.connected else "On this PC. Google Drive isn't connected.")
+        self.drive_text.setText("On this PC and in your notes folder in Google Drive." if self.c.drive.connected else "On this PC. Google Drive isn't connected.")
         self.keys_state()
         if any(e.hasFocus() for e in self.key_edits):
             return
@@ -1167,7 +1167,7 @@ class Settings(Page):
             return
         if parsed and any(a != action and win.parse_shortcut(win.shortcut(self.store, a)) == parsed for a in win.SHORTCUTS):
             edit.setKeySequence(QKeySequence(old))
-            self.keys_error = f"{text} is already used by another BolType shortcut."
+            self.keys_error = f"{text} is already used by another Lekhani shortcut."
             self.keys_hint.setText(self.keys_error); self.keys_hint.show()
             return
         self.keys_error = ""
@@ -1178,7 +1178,7 @@ class Settings(Page):
     def reset_shortcut(self, action):
         self.keys_error = ""
         if any(a != action and win.shortcut(self.store, a) == win.SHORTCUTS[action] for a in win.SHORTCUTS):
-            self.keys_error = f"{win.SHORTCUTS[action]} is already used by another BolType shortcut."
+            self.keys_error = f"{win.SHORTCUTS[action]} is already used by another Lekhani shortcut."
             return self.keys_state()
         d = dict(self.store["shortcuts"]); d.pop(action, None)
         self.w.change("shortcuts", d)
@@ -1233,7 +1233,7 @@ class Settings(Page):
             self.store.forget()
 
     def save_backup(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Save a backup", "BolType backup.json", "JSON files (*.json)")
+        path, _ = QFileDialog.getSaveFileName(self, "Save a backup", "Lekhani backup.json", "JSON files (*.json)")
         if not path:
             return
         try:
@@ -1255,9 +1255,9 @@ class Settings(Page):
             QMessageBox.warning(self, "Couldn't load backup", str(e))
             return
         if not self.store.restore(data):
-            QMessageBox.warning(self, "Couldn't load backup", "This file is not a valid BolType backup.")
+            QMessageBox.warning(self, "Couldn't load backup", "This file is not a valid Lekhani backup.")
             return
-        QMessageBox.information(self, "Backup loaded", "Restart BolType to see everything: right-click the pill, Quit BolType, then open it again.")
+        QMessageBox.information(self, "Backup loaded", "Restart Lekhani to see everything: right-click the pill, Quit Lekhani, then open it again.")
 
 
 class Guide(QDialog):
@@ -1266,7 +1266,7 @@ class Guide(QDialog):
     def __init__(self, w):
         super().__init__(w, objectName="page")
         self.w, self.c, self.store = w, w.c, w.c.store
-        self.setWindowTitle("Welcome to BolType")
+        self.setWindowTitle("Welcome to Lekhani")
         self.setMinimumWidth(480); self.resize(540, 380)
         self.setStyleSheet(style())
         box = QVBoxLayout(self); box.setContentsMargins(24, 20, 24, 20); box.setSpacing(14)
@@ -1297,7 +1297,7 @@ class Guide(QDialog):
 
         # 3. Calls and lectures
         p3 = QWidget(); l3 = QVBoxLayout(p3); l3.setSpacing(12); l3.addWidget(label("Calls and lectures", "title"))
-        t3 = label("BolType writes down what is said and makes a summary, decisions and to-dos. Only text is saved.", "hint"); t3.setFont(big); l3.addWidget(t3)
+        t3 = label("Lekhani writes down what is said and makes a summary, decisions and to-dos. Only text is saved.", "hint"); t3.setFont(big); l3.addWidget(t3)
         call_group, call_row = QButtonGroup(self), QVBoxLayout(); call_row.setSpacing(8)
         for value, text in (("start", "Start notes automatically"), ("ask", "Remind me when a call starts"), ("off", "Do nothing")):
             b = QPushButton(text, objectName="choice", checkable=True, checked=self.store["auto_meeting"] == value); b.setCursor(Qt.PointingHandCursor); b.setFont(big)
@@ -1356,11 +1356,11 @@ class Window(QWidget):
     def __init__(self, c, modes):
         super().__init__(objectName="window")
         self.c, self.guide, self._guide_shown = c, None, False
-        self.setWindowTitle("BolType")
+        self.setWindowTitle("Lekhani")
         area = QGuiApplication.primaryScreen().availableGeometry()
         self.setMinimumSize(760, 480); self.resize(min(1000, area.width() - 40), min(740, area.height() - 60))
         side = QWidget(objectName="side"); side.setFixedWidth(180); side.setAttribute(Qt.WA_StyledBackground)
-        nav = QVBoxLayout(side); nav.setContentsMargins(10, 16, 10, 14); nav.setSpacing(3); nav.addWidget(label("BolType", "brand"))
+        nav = QVBoxLayout(side); nav.setContentsMargins(10, 16, 10, 14); nav.setSpacing(3); nav.addWidget(label("Lekhani", "brand"))
         self.stack, self.buttons, self.group = QStackedWidget(), {}, QButtonGroup(self)
         made = {"Home": Home, "Meetings": Meetings, "Notes": Notes, "Dictionary": Dictionary, "Snippets": Snippets, "Style": Style_, "AI writing": Rewrite, "Insights": Insights}
         self.pages = {}

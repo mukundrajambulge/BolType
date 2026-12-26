@@ -1045,10 +1045,11 @@ class Controller(QObject):
         if not self.engine.telegram:
             return self.show("Telegram needs your server")
         if data:
-            message, name, file = f"{data['title']}\n{data['started']}\n\n{data['summary'] or 'No summary.'}", data["title"][:60] + ".txt", meeting.markdown(data)
+            message, name, file = f"Lekhani — {data['title']}\n{data['started']}\n\n{data['summary'] or 'No summary.'}", data["title"][:60] + ".txt", meeting.markdown(data)
         else:
             long = len(text) > 3900
-            message, name, file = (text[:300] + "…" if long else text), "Note.txt", text if long else ""
+            body = "Lekhani — Note\n\n"
+            message, name, file = body + (text[:300] + "…" if long else text), "Note.txt", body + text if long else ""
 
         def work():
             try:
@@ -1204,9 +1205,9 @@ class Controller(QObject):
             self.show("Couldn't write it. Your server may not be reachable; try again", 6)
         elif not text:
             self.raw = ""
-            self.show({"password": "BolType doesn't type into password fields", "admin": "That app runs as administrator", "nowhere": "No text field"}.get(problem, problem or "Didn't hear anything"), 5)
+            self.show({"password": "Lekhani doesn't type into password fields", "admin": "That app runs as administrator", "nowhere": "No text field"}.get(problem, problem or "Didn't hear anything"), 5)
         elif problem == "password":
-            self.show("BolType doesn't type into password fields")
+            self.show("Lekhani doesn't type into password fields")
             return
         else:
             self.store.remember(text, self.raw)
@@ -1257,7 +1258,7 @@ class Pill(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setMouseTracking(True)
-        self.setAccessibleName("BolType")
+        self.setAccessibleName("Lekhani")
         self.font_ = QFont("Segoe UI", 10, QFont.DemiBold)
         self.anim = QTimer(self, interval=16, timeout=self._step)
         c.changed.connect(self.refresh)
@@ -1413,6 +1414,7 @@ def icon():
 class App:
     def __init__(self, store=None, engine=None):
         self.qt = QApplication.instance() or QApplication(sys.argv)
+        self.qt.setApplicationDisplayName("Lekhani")
         self.qt.setQuitOnLastWindowClosed(False)
         self.qt.setWindowIcon(icon())
         self.store = store or Store()
@@ -1437,11 +1439,11 @@ class App:
         self.c.retry_choices(retry)
         self.menu.aboutToShow.connect(lambda: retry.setEnabled(self.c.can_retry()))
         self.menu.addAction("Move the pill back to the bottom", lambda: self.pill.back_to_bottom())
-        self.menu.addAction("Open BolType", self.open_settings)
-        self.menu.addAction("Quit BolType", self.qt.quit)
+        self.menu.addAction("Open Lekhani", self.open_settings)
+        self.menu.addAction("Quit Lekhani", self.qt.quit)
         self.pill = Pill(self.c, self.menu)
         self.tray = QSystemTrayIcon(icon(), self.qt)
-        self.tray.setToolTip("BolType"); self.tray.setContextMenu(self.menu)
+        self.tray.setToolTip("Lekhani"); self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(lambda why: self.open_settings() if why == QSystemTrayIcon.Trigger else None)
         self.tray.show()
         self.qt.aboutToQuit.connect(self.c.clear_recording)
@@ -1459,18 +1461,43 @@ class App:
         self.settings.showNormal(); self.settings.raise_(); self.settings.activateWindow()
 
 
+def migrate_windows_names(store, fresh):
+    marker = os.path.join(store.folder, "lekhani-windows")
+    if os.path.exists(marker):
+        return
+    ok = True
+    for shell_folder in ("Desktop", "Programs"):
+        try:
+            win.migrate_shortcut(shell_folder)
+        except Exception as e:
+            ok = False
+            log(e)
+    try:
+        has_startup = win.migrate_autostart()
+        if fresh and not has_startup:
+            win.start_with_windows(True)
+    except Exception as e:
+        ok = False
+        log(e)
+    if not ok:
+        return
+    try:
+        store["startup_set"] = True
+        with open(marker, "a"):
+            pass
+    except OSError as e:
+        log(e)
+
+
 def main():
     if not win.only_copy():
         return 0
     sys.excepthook = lambda t, e, tb: log(e)
+    fresh = not os.path.isdir(FOLDER)
     store = Store()
     store.add_waiting()
-    if not store["startup_set"] and "BOLTYPE_NAME" not in os.environ:  # once; whoever turns it off keeps it off
-        try:
-            win.start_with_windows(True)
-        except OSError as e:
-            log(e)
-        store["startup_set"] = True
+    if "BOLTYPE_NAME" not in os.environ:
+        migrate_windows_names(store, fresh)
     app = App(store)
     app.c.reopen.connect(lambda: (app.open_settings(), win.answer()))
     win.when_opened_again(app.c.reopen.emit)

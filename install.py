@@ -1,6 +1,6 @@
 """Run once with:  python install.py
-Copies BolType to a "BolType" folder in your user folder, gives it its own Python packages, and adds Desktop and Start menu shortcuts.
-To remove it: quit BolType, delete that folder and the two shortcuts."""
+Copies Lekhani to a "BolType" folder in your user folder, gives it its own Python packages, and adds Desktop and Start menu shortcuts on a new install.
+To remove it: quit Lekhani, delete that folder and its shortcuts."""
 import hashlib
 import io
 import json
@@ -50,10 +50,11 @@ def models():
 
 
 def main(target=os.path.join(os.path.expanduser("~"), "BolType"), shortcuts=True):
-    if os.path.isdir(target) and os.listdir(target) and not os.path.isfile(os.path.join(target, "BolType.py")):
+    updating = os.path.isfile(os.path.join(target, "BolType.py"))
+    if os.path.isdir(target) and os.listdir(target) and not updating:
         sys.exit(f"{target} already holds something else. Rename it first.")
     models()
-    print("Copying to", target)
+    print("Copying Lekhani to", target)
     for name in ("boltype", "models", "tests", "server"):
         shutil.copytree(os.path.join(HERE, name), os.path.join(target, name), dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
     for name in ("BolType.py", "README.md", "install.py"):
@@ -66,14 +67,16 @@ def main(target=os.path.join(os.path.expanduser("~"), "BolType"), shortcuts=True
     subprocess.check_call(pip + PACKAGES)
     subprocess.check_call(pip + ["--no-deps", "shruti-onnx==0.2.0"])
     subprocess.check_call([python, os.path.join(target, "tests", "test_core.py")])
-    if shortcuts:
+    if shortcuts and not updating:
         script = ("$s=New-Object -ComObject WScript.Shell; foreach($d in 'Desktop','Programs'){"
-                  "$l=$s.CreateShortcut([IO.Path]::Combine([Environment]::GetFolderPath($d),'BolType.lnk'));"
+                  "$l=$s.CreateShortcut([IO.Path]::Combine([Environment]::GetFolderPath($d),'Lekhani.lnk'));"
                   "$l.TargetPath=$env:BT_EXE;$l.Arguments='BolType.py';$l.WorkingDirectory=$env:BT_DIR;$l.IconLocation=$env:BT_DIR+'\\BolType.ico';$l.Save()}")
         env = {**os.environ, "BT_EXE": python.replace("python.exe", "pythonw.exe"), "BT_DIR": target, "QT_QPA_PLATFORM": "offscreen"}
         subprocess.check_call([python, "-c", "from boltype.app import icon,QApplication; a=QApplication([]); icon().pixmap(64,64).save('BolType.ico')"], cwd=target, env=env)
         subprocess.check_call(["powershell", "-NoProfile", "-Command", script], env=env)
-        print("Done. Start BolType from the Desktop or the Start menu.")
+        print("Done. Start Lekhani from the Desktop or the Start menu.")
+    elif shortcuts:
+        print("Lekhani is ready. Existing shortcuts are updated when it starts.")
 
 
 if __name__ == "__main__":

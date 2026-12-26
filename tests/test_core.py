@@ -12,6 +12,105 @@ def fake_windows_storage(name, raw):
         raise OSError("Invalid test data") from e
 
 
+@unittest.skipUnless(sys.platform == "win32", "Windows integration")
+class WindowsRenameTests(unittest.TestCase):
+    def setUp(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from boltype import win
+
+        self.win = win
+        self.folder = Path(self.enterContext(TemporaryDirectory()))
+        self.script = str(self.folder / "BolType.py")
+        self.python = str(self.folder / "pythonw.exe")
+        self.enterContext(patch.object(sys, "argv", [self.script]))
+        self.enterContext(patch.object(sys, "executable", self.python))
+
+    def test_shortcut_migration(self):
+        from unittest.mock import patch
+
+        old, new = self.folder / "BolType.lnk", self.folder / "Lekhani.lnk"
+        target = (self.python, 'BolType.py', str(self.folder))
+        info = {"folder": str(self.folder)}
+        with patch.object(self.win, "_shortcut_info", return_value=info):
+            self.win.migrate_shortcut("Desktop")
+            self.assertEqual(list(self.folder.iterdir()), [])
+            old.touch()
+            info["BolType"] = (self.python, "BolType.py", str(self.folder / "other"))
+            self.win.migrate_shortcut("Desktop")
+            self.assertTrue(old.is_file())
+            self.assertFalse(new.exists())
+            info["BolType"] = target
+            self.win.migrate_shortcut("Desktop")
+            self.assertFalse(old.exists())
+            self.assertTrue(new.is_file())
+            old.touch()
+            info["Lekhani"] = (self.python, "other.py", str(self.folder))
+            with self.assertRaises(FileExistsError):
+                self.win.migrate_shortcut("Desktop")
+            self.assertTrue(old.is_file())
+            info["Lekhani"] = target
+            self.win.migrate_shortcut("Desktop")
+            self.assertEqual(list(self.folder.iterdir()), [new])
+
+    def test_autostart_migration(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+
+        win = self.win
+        run, approved = {}, {}
+        keys = {win._RUN: run, win._APPROVED: approved}
+
+        def query(key, name):
+            if name not in key:
+                raise FileNotFoundError(name)
+            return key[name]
+
+        def write(key, name, reserved, kind, value):
+            if key is run:
+                self.assertFalse("BolType" in key and name == "Lekhani")
+            key[name] = (value, kind)
+
+        registry = win.winreg
+        self.enterContext(patch.object(registry, "OpenKey", side_effect=lambda root, path, *args: nullcontext(keys[path])))
+        self.enterContext(patch.object(registry, "CreateKeyEx", side_effect=registry.OpenKey))
+        self.enterContext(patch.object(registry, "QueryValueEx", side_effect=query))
+        set_value = self.enterContext(patch.object(registry, "SetValueEx", side_effect=write))
+        self.enterContext(patch.object(registry, "DeleteValue", side_effect=lambda key, name: key.pop(name)))
+        entry = (win._command(), win.winreg.REG_SZ)
+        disabled = (b"\x03" + b"\0" * 11, win.winreg.REG_BINARY)
+        win.migrate_autostart()
+        self.assertEqual(run, {})
+        run["BolType"] = ("other.exe", entry[1])
+        win.migrate_autostart()
+        self.assertEqual(run, {"BolType": ("other.exe", entry[1])})
+        run["BolType"] = entry
+
+        def fail_rename(key, name, reserved, kind, value):
+            if name == "Lekhani":
+                raise PermissionError(name)
+            write(key, name, reserved, kind, value)
+
+        set_value.side_effect = fail_rename
+        with self.assertRaises(PermissionError):
+            win.migrate_autostart()
+        self.assertEqual(run, {"BolType": entry})
+        set_value.side_effect = write
+        win.migrate_autostart()
+        self.assertEqual(run, {"Lekhani": entry})
+        self.assertTrue(win.starts_with_windows())
+        win.start_with_windows(False)
+        self.assertFalse(win.starts_with_windows())
+        run["BolType"], approved["BolType"] = entry, disabled
+        win.migrate_autostart()
+        self.assertEqual(run, {"Lekhani": entry})
+        self.assertEqual(approved, {"Lekhani": disabled})
+        self.assertFalse(win.starts_with_windows())
+        win.start_with_windows(True)
+        self.assertTrue(win.starts_with_windows())
+
+
 class FakeMicrophones:
     def __init__(self, names, default=0):
         from types import SimpleNamespace
@@ -364,7 +463,8 @@ class Keys(unittest.TestCase):
             self.assertTrue(url.startswith(D.API + "/"))
             self.assertEqual(req.get_header("Authorization"), "Bearer A")
             if method == "GET":
-                return reply({"files": [{"id": k} for k, v in files.items() if v["mimeType"] == D.DIR and not v.get("trashed")]})
+                query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["q"][0]
+                return reply({"files": [{"id": k} for k, v in files.items() if v["mimeType"] == D.DIR and not v.get("trashed") and f"name='{v['name']}'" in query]})
             i = urllib.parse.urlparse(url).path.split("/files")[1].strip("/")
             if method == "PATCH" and i not in files:
                 raise urllib.error.HTTPError(url, 404, "", None, reply({}))
@@ -401,8 +501,11 @@ class Keys(unittest.TestCase):
             m = {"title": "बैठक <1>", "started": "today", "summary": "एक\nदोन", "notes": "", "lines": []}
             a = x.save("बैठक", D.page(m)); self.assertIn("<p>एक</p><p>दोन</p>", files[a]["raw"]); self.assertIn("&lt;1&gt;", files[a]["raw"])
             self.assertEqual(files[a]["parents"], ["f0"]); self.assertEqual(x.save("again", D.page(m), a), a); self.assertEqual(files[a]["name"], "again")
+            self.assertEqual(files["f0"]["name"], "Lekhani notes")
             files[a]["trashed"] = True; b = x.save("new", D.page(None, "x"), a); self.assertNotEqual(a, b); self.assertNotIn("gone", (x.save("n", "x", "gone"),))
             self.assertEqual(sum(v["mimeType"] == D.DIR for v in files.values()), 1)
+            files["legacy"] = {"name": "BolType notes", "mimeType": D.DIR}
+            self.assertEqual(files[x.save("legacy", "x")]["parents"], ["legacy"])
             seen["refresh_ok"] = False; y = D.Drive(d)
             with self.assertRaisesRegex(D.Problem, "sign in again"): y.save("n", "x")
             x.disconnect(); self.assertEqual(seen["revoked"], 1); self.assertFalse(os.path.exists(x.path) or x.connected)

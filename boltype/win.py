@@ -1,6 +1,7 @@
 """Everything that talks to Windows: the dictation key, typing into other apps, start with Windows."""
 import ctypes
 import ctypes.wintypes as w
+import json
 import os
 import re
 import subprocess
@@ -386,14 +387,24 @@ def never_take_focus(hwnd):
 # ---- start with Windows, one copy at a time
 
 _RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 
 
 def starts_with_windows():
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN) as k:
-            return winreg.QueryValueEx(k, "BolType")[0] == _command()
+            for name in ("Lekhani", "BolType"):
+                entry = _entry(k, name)
+                if entry and _same_command(entry[0]):
+                    try:
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _APPROVED) as approved:
+                            status = _entry(approved, name)
+                    except FileNotFoundError:
+                        return True
+                    return not status or not isinstance(status[0], bytes) or not status[0] or status[0][0] % 2 == 0
     except OSError:
-        return False
+        pass
+    return False
 
 
 def _command():
@@ -402,18 +413,128 @@ def _command():
     return f'"{sys.executable}" "{os.path.abspath(sys.argv[0])}" --hidden'
 
 
-def start_with_windows(on):
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN, 0, winreg.KEY_SET_VALUE) as k:
-        if on:
-            winreg.SetValueEx(k, "BolType", 0, winreg.REG_SZ, _command())
-        else:
+def _same_path(left, right):
+    return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
+
+
+def _same_command(command):
+    parts = re.fullmatch(r'"([^"]+)"\s+"([^"]+)"\s+--hidden', command, re.I) if isinstance(command, str) else None
+    if getattr(sys, "frozen", False) or not parts:
+        return command == _command()
+    exe, script = parts.groups()
+    other_python = {"python.exe": "pythonw.exe", "pythonw.exe": "python.exe"}.get(os.path.basename(sys.executable).lower())
+    return _same_path(script, sys.argv[0]) and (_same_path(exe, sys.executable) or
+            bool(other_python and _same_path(exe, os.path.join(os.path.dirname(sys.executable), other_python))))
+
+
+def _entry(key, name):
+    try:
+        return winreg.QueryValueEx(key, name)
+    except FileNotFoundError:
+        return None
+
+
+def migrate_autostart():
+    access = winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN, 0, access)
+    except FileNotFoundError:
+        return False
+    with key as k:
+        old, new = _entry(k, "BolType"), _entry(k, "Lekhani")
+        if not old or not _same_command(old[0]):
+            return bool(new)
+        if new and not _same_command(new[0]):
+            raise FileExistsError("The Lekhani startup entry points to a different program")
+        if not new:
             try:
-                winreg.DeleteValue(k, "BolType")
+                approved = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _APPROVED, 0, access)
             except FileNotFoundError:
                 pass
+            else:
+                with approved as state:
+                    status = _entry(state, "BolType")
+                    if status:
+                        winreg.SetValueEx(state, "Lekhani", 0, status[1], status[0])
+                    elif _entry(state, "Lekhani"):
+                        winreg.DeleteValue(state, "Lekhani")
+        winreg.DeleteValue(k, "BolType")
+        if not new:
+            try:
+                winreg.SetValueEx(k, "Lekhani", 0, old[1], old[0])
+            except OSError:
+                winreg.SetValueEx(k, "BolType", 0, old[1], old[0])
+                raise
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _APPROVED, 0, access) as state:
+                if _entry(state, "BolType"):
+                    winreg.DeleteValue(state, "BolType")
+        except FileNotFoundError:
+            pass
+        return True
 
 
-VERSION = "33"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+def start_with_windows(on):
+    migrate_autostart()
+    access = winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE
+    open_key = winreg.CreateKeyEx if on else winreg.OpenKey
+    with open_key(winreg.HKEY_CURRENT_USER, _RUN, 0, access) as k:
+        entry = _entry(k, "Lekhani")
+        if on:
+            if entry and not _same_command(entry[0]):
+                raise FileExistsError("The Lekhani startup entry points to a different program")
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _APPROVED, 0, access) as approved:
+                    if _entry(approved, "Lekhani"):
+                        winreg.DeleteValue(approved, "Lekhani")
+            except FileNotFoundError:
+                pass
+            winreg.SetValueEx(k, "Lekhani", 0, winreg.REG_SZ, _command())
+        elif entry and _same_command(entry[0]):
+            winreg.DeleteValue(k, "Lekhani")
+
+
+def _shortcut_info(shell_folder):
+    script = (
+        "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+        "$d=[Environment]::GetFolderPath($env:BT_LINK_FOLDER); if(!$d){exit};"
+        "$s=New-Object -ComObject WScript.Shell; $r=@{folder=$d};"
+        "foreach($n in 'BolType','Lekhani'){"
+        "$p=Join-Path $d ($n+'.lnk'); if(Test-Path -LiteralPath $p){"
+        "$l=$s.CreateShortcut($p); $r[$n]=@($l.TargetPath,$l.Arguments,$l.WorkingDirectory)}};"
+        "$r | ConvertTo-Json -Compress"
+    )
+    out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                         env={**os.environ, "BT_LINK_FOLDER": shell_folder}, capture_output=True,
+                         encoding="utf-8-sig", timeout=10, creationflags=0x08000000, check=True)
+    return json.loads(out.stdout) if out.stdout.strip() else {}
+
+
+def migrate_shortcut(shell_folder):
+    info = _shortcut_info(shell_folder)
+
+    def ours(link):
+        if not link:
+            return False
+        exe, args, cwd = link
+        if getattr(sys, "frozen", False):
+            return _same_path(exe, sys.executable)
+        script = os.path.join(cwd, args.strip().strip('"'))
+        return os.path.basename(exe).lower() in ("python.exe", "pythonw.exe") and _same_path(script, sys.argv[0])
+
+    if not ours(info.get("BolType")):
+        return
+    old = os.path.join(info["folder"], "BolType.lnk")
+    new = os.path.join(info["folder"], "Lekhani.lnk")
+    if "Lekhani" not in info:
+        os.rename(old, new)
+    elif ours(info["Lekhani"]):
+        os.remove(old)
+    else:
+        raise FileExistsError("The Lekhani shortcut points to a different program")
+
+
+VERSION = "34"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]

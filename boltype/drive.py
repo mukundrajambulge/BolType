@@ -25,7 +25,7 @@ from xml.sax.saxutils import escape
 AUTH, TOKEN, API = "https://accounts.google.com/o/oauth2/v2/auth", "https://oauth2.googleapis.com/token", "https://www.googleapis.com"
 REVOKE = "https://oauth2.googleapis.com/revoke"
 SCOPE = "https://www.googleapis.com/auth/drive.file"
-FOLDER = "BolType notes"
+FOLDER, OLD_FOLDER = "Lekhani notes", "BolType notes"
 DOC, DIR = "application/vnd.google-apps.document", "application/vnd.google-apps.folder"
 
 
@@ -121,10 +121,10 @@ def page(data=None, text=""):
     def lines(t):
         return "".join(f"<p>{html.escape(x)}</p>" for x in t.splitlines() if x.strip())
     if not data:
-        return f"<html><meta charset='utf-8'><body>{lines(text)}</body></html>"
+        return f"<html><meta charset='utf-8'><body><h1>Lekhani — Note</h1>{lines(text)}</body></html>"
     from .meeting import transcript
     parts = (("Summary", data["summary"]), ("My notes", data["notes"]), ("Transcript", transcript(data)))
-    return (f"<html><meta charset='utf-8'><body><h1>{html.escape(data['title'])}</h1><p>{html.escape(str(data['started']))}</p>"
+    return (f"<html><meta charset='utf-8'><body><h1>Lekhani — {html.escape(data['title'])}</h1><p>{html.escape(str(data['started']))}</p>"
             + "".join(f"<h2>{n}</h2>{lines(t)}" for n, t in parts if t.strip()) + "</body></html>")
 
 
@@ -133,13 +133,13 @@ def notes_page(notes):
     def one(n):
         title, _, rest = n["text"].strip().partition("\n")
         return f"<h2>{html.escape(title)}</h2><p>{html.escape(n['time'])}</p>" + "".join(f"<p>{html.escape(x)}</p>" for x in rest.splitlines() if x.strip())
-    return "<html><meta charset='utf-8'><body><h1>Notes</h1>" + "".join(one(n) for n in notes if n["text"].strip()) + "</body></html>"
+    return "<html><meta charset='utf-8'><body><h1>Lekhani — Notes</h1>" + "".join(one(n) for n in notes if n["text"].strip()) + "</body></html>"
 
 
 def day_page(day, history):
     """Everything dictated on one day, oldest first."""
     said = [h for h in reversed(history) if h["time"][:10] == day]
-    return f"<html><meta charset='utf-8'><body><h1>Dictations {html.escape(day)}</h1>" + "".join(
+    return f"<html><meta charset='utf-8'><body><h1>Lekhani — Dictations {html.escape(day)}</h1>" + "".join(
         f"<p><b>{html.escape(h['time'][11:16])}</b> {'<br>'.join(html.escape(x) for x in h['text'].splitlines())}</p>" for h in said) + "</body></html>"
 
 
@@ -160,12 +160,17 @@ class Drive:
     @property
     def folder(self):
         """The folder on this PC, when Google's Drive app is used."""
-        return os.path.join(self.keys["place"], FOLDER) if self.keys.get("place") else ""
+        return self._local_folder(self.keys["place"]) if self.keys.get("place") else ""
+
+    @staticmethod
+    def _local_folder(place):
+        old = os.path.join(place, OLD_FOLDER)
+        return old if os.path.isdir(old) else os.path.join(place, FOLDER)
 
     def use(self, place):
         """Google's Drive app is on this PC: write into a folder there."""
         try:
-            os.makedirs(os.path.join(place, FOLDER), exist_ok=True)
+            os.makedirs(self._local_folder(place), exist_ok=True)
         except OSError:
             raise Problem("The folder couldn't be made there. Is Google Drive open and signed in?") from None
         self.keys, self.access = {"place": place}, ""
@@ -176,12 +181,13 @@ class Drive:
         if not os.path.isdir(self.keys["place"]):
             raise Problem("Google Drive isn't running on this PC. Open the Google Drive app")
         name = re.sub(r'[\x00-\x1f<>:"/\\|?*\s]+', " ", name).strip(" .")[:120] or "Note"
-        old = os.path.join(self.folder, os.path.basename(known)) if known.endswith(".docx") else ""
+        folder = self.folder
+        old = os.path.join(folder, os.path.basename(known)) if known.endswith(".docx") else ""
         try:
-            os.makedirs(self.folder, exist_ok=True)
-            here, n = os.path.join(self.folder, name + ".docx"), 1
+            os.makedirs(folder, exist_ok=True)
+            here, n = os.path.join(folder, name + ".docx"), 1
             while os.path.exists(here) and os.path.normcase(here) != os.path.normcase(old):  # never over a file of something else
-                n += 1; here = os.path.join(self.folder, f"{name} ({n}).docx")
+                n += 1; here = os.path.join(folder, f"{name} ({n}).docx")
             old = old if old and os.path.exists(old) else here
             with open(old, "wb") as f:
                 f.write(word(content))
@@ -235,7 +241,7 @@ class Drive:
                 mine = secrets.compare_digest(q.get("state", "").encode(), state.encode())
                 if mine:
                     answer.update(q)
-                body = ("You can close this page and go back to BolType." if mine else "Nothing here.").encode()
+                body = ("You can close this page and go back to Lekhani." if mine else "Nothing here.").encode()
                 self.send_response(200 if mine else 404)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -298,9 +304,12 @@ class Drive:
             raise Problem("Google Drive can't be reached. Check the internet") from None
 
     def _folder(self):
-        q = urllib.parse.urlencode({"q": f"name='{FOLDER}' and mimeType='{DIR}' and trashed=false", "fields": "files(id)"})
-        found = (self._call("GET", "/drive/v3/files?" + q) or {}).get("files")
-        return found[0]["id"] if found else self._call("POST", "/drive/v3/files?fields=id", json.dumps({"name": FOLDER, "mimeType": DIR}).encode())["id"]
+        for name in (OLD_FOLDER, FOLDER):
+            q = urllib.parse.urlencode({"q": f"name='{name}' and mimeType='{DIR}' and trashed=false", "fields": "files(id)"})
+            found = (self._call("GET", "/drive/v3/files?" + q) or {}).get("files")
+            if found:
+                return found[0]["id"]
+        return self._call("POST", "/drive/v3/files?fields=id", json.dumps({"name": FOLDER, "mimeType": DIR}).encode())["id"]
 
     def save(self, name, content, known=""):
         """Writes a Google document. known: id of the same document from before, which is then replaced. -> id"""
