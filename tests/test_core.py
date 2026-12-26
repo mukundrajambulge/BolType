@@ -53,7 +53,7 @@ class Keys(unittest.TestCase):
             self.assertFalse(ok(said, wrong))
     def test_english_words(self):
         from boltype.core import english_words as e
-        self.assertEqual(e("दैट द hand movement which like holds द sword"), "that the hand movement which like holds the sword")
+        self.assertEqual(e("दैट द hand movement which like holds द sword"), "That the hand movement which like holds the sword")
         self.assertEqual(e("मला द file पाठव"), "मला द file पाठव")
     def test_slower(self):
         from boltype.core import slower, too_fast, RATE
@@ -363,6 +363,17 @@ class Text(unittest.TestCase):
         text = " ".join(["this is an ordinary sentence with whisper flow and git hub today."] * 18)
         t0 = time.perf_counter(); apply_dictionary(entries, text); ms = (time.perf_counter() - t0) * 1000
         self.assertLess(ms, 20.0, f"apply_dictionary took {ms:.1f} ms")
+
+    def test_english_in_devanagari(self):
+        from boltype.core import english_words as e
+        for a, b in (("Also one more thing इज दैट द movement शुड बी like real", "Also one more thing is that the movement should be like real"),
+                     ("इट शुड बी real life", "It should be real life"), ("शी is also a doctor", "She is also a doctor"),
+                     ("they already told मी that you have to pay", "they already told me that you have to pay"), ("Make it yourself just tell मी", "Make it yourself just tell me"),
+                     ("वी यू नीड टू work on द movement", "We you need to work on the movement")):
+            self.assertEqual(e(a), b)
+        for a in ("मी meeting attend करतो आहे", "आता मी 1 meeting चालू केली", "Google Meet मी use करतो", "मी will do it आणि सांगतो", "Okay mi kay kartoy", "ही बघ video", "मी ready",
+                  "वी आर", "हा दोन्ही model download कर", "जो collar है हा collar नहीं", "त्याच्या through आपण"):
+            self.assertEqual(e(a), a)
 
     def test_paragraphs_and_ordinals(self):
         from boltype.core import listed, paragraphs

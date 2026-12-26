@@ -375,7 +375,7 @@ def start_with_windows(on):
                 pass
 
 
-VERSION = "27"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "28"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]

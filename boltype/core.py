@@ -327,17 +327,54 @@ def fluent(text, extra=()):
     return text if re.search(r"[\w\u0900-\u097F]", text) else was  # a lone "hmm" was meant
 
 
-_ENGLISH = dict(zip("द दी दैट धिस दिस इज इज़ इट एंड अँड अ‍ॅण्ड टू ऑफ फॉर फ़ॉर यू विथ वी बट सो ऑन ऑर कैन विल हैव वॉट व्हॉट".split(),
-                    "the the that this this is is it and and and to of for for you with we but so on or can will have what what".split()))
+_ENGLISH = dict(zip(
+    "द दी दैट दिस धिस इज इज़ इट एंड ऐंड अँड टू ऑफ फॉर फोर यू विथ वी बट सो ऑन ऑर कैन विल हैव व्हाट वॉट "
+    "शी ही हैज़ हैज हॅज शुड बी नीड एज ॲज अ\u200dॅज आर वॉज नॉट माय मी हाउ इफ इट्स दे देअर देन दोज दीज व्हेन वेन वुड कुड डोंट जस्ट फ्रॉम".split(),
+    "the the that this this is is it and and and to of for for you with we but so on or can will have what what "
+    "she he has has has should be need as as as are was not my me how if it's they there then those these when when would could don't just from".split(),
+))
+_ENGLISH.update({'अ\u200dॅण्ड': 'and', 'फ़ॉर': 'for', 'व्हॉट': 'what'})
+
+_UNSURE = frozenset("ही मी बी सो शी दे दी बट ऑन यू आर देन".split())
 
 
 def english_words(text):
-    """An English sentence taken for Hindi comes back as "दैट द hand movement". Only fixed inside mostly English text."""
-    words = re.findall(r"[^\W\d_][\w\u0900-\u097F'\u200d]*", text)
-    others = [w for w in words if w not in _ENGLISH]
-    if sum(w.isascii() for w in others) < max(3, 0.8 * len(others)):
-        return text
-    return re.sub(_L + "(" + "|".join(sorted(_ENGLISH, key=len, reverse=True)) + ")" + _R, lambda m: _ENGLISH[m[1]], text)
+    """Replace Hindi/Marathi transliterations of English words per clause."""
+    word_re = r"[^\W\d_][\w\u0900-\u097F'\u200d]*(?:-[\w\u0900-\u097F'\u200d]+)*"
+    pat = re.compile(_L + "(" + "|".join(sorted(_ENGLISH, key=len, reverse=True)) + ")" + _R)
+
+    def ok(ws):
+        others = [w for w in ws if w not in _ENGLISH]
+        return sum(w.isascii() for w in others) >= max(2, 0.8 * len(others))
+
+    all_ok = ok(re.findall(word_re, text))
+    parts = re.split(r"([.?!।,;\r\n]+)", text)
+    cap = True
+    for idx in range(0, len(parts), 2):
+        clause = parts[idx]
+        if idx > 0 and any(c in ".?!" for c in parts[idx - 1]):
+            cap = True
+        matches = list(re.finditer(word_re, clause))
+        ws = [m[0] for m in matches]
+        if ws and (ok(ws) if len(ws) >= 5 else all_ok):
+            has_dev = any(not w.isascii() and w not in _ENGLISH for w in ws)
+            pos = {m.start(): i for i, m in enumerate(matches)}
+
+            def repl(m):
+                w = m[1]
+                if w in _UNSURE:
+                    i = pos.get(m.start())
+                    if i is None or has_dev or not all(x.isascii() or x in _ENGLISH for x in ws[max(0, i - 3):i + 4]):
+                        return w
+                out = _ENGLISH[w]
+                if cap and not clause[:m.start()].strip():
+                    out = out[0].upper() + out[1:]
+                return out
+
+            parts[idx] = pat.sub(repl, clause)
+        if clause.strip():
+            cap = False
+    return "".join(parts)
 
 
 def apostrophes(text):
