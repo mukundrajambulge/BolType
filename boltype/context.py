@@ -104,7 +104,7 @@ class Context:
         self._thread = threading.Thread(target=self._run, daemon=True, name="context")
         self._thread.start()
 
-    def look(self):
+    def look(self, scan=True):
         try:
             hwnd, pid = self.front()
         except Exception as e:
@@ -122,7 +122,10 @@ class Context:
             self._identifiers = []
             self._done.clear()
         ticket = (gen, hwnd, pid)
-        self._jobs.put(("look", ticket))
+        if scan:
+            self._jobs.put(("look", ticket))
+        else:
+            self._done.set()
         return ticket
 
     def _matches(self, ticket, window):
@@ -145,10 +148,34 @@ class Context:
             return box[0]
         return text
 
+    def around(self, ticket, window, timeout=0.25):
+        if not self._matches(ticket, window):
+            return None
+        done, box = threading.Event(), []
+        self._jobs.put(("around", ticket, window, done, box))
+        if done.wait(timeout) and box and self._matches(ticket, window):
+            return box[0]
+        done.set()
+
     def _run(self):
         reader = None
         while True:
             job = self._jobs.get()
+            if job[0] == "around":
+                _, ticket, window, done, box = job
+                try:
+                    if not done.is_set() and self._matches(ticket, window):
+                        if reader is None:
+                            from .learn import Reader
+                            reader = Reader()
+                        edges = reader.around(ticket[2], self.log)
+                        if edges is not None and self._matches(ticket, window):
+                            box.append((*edges, list(self._names)))
+                except Exception as e:
+                    self.log(e)
+                finally:
+                    done.set()
+                continue
             if job[0] == "spell":
                 _, text, ticket, window, done, box = job
                 try:

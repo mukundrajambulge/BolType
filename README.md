@@ -7,6 +7,9 @@ Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed
 - "uh", "um", "अं" and stuttered words are left out. More words to leave out: Dictionary. "scratch that" removes the last sentence.
 - "at 2, actually 3" writes "at 3". "number one ... number two ..." writes a numbered list.
 - Ctrl+Alt+Z types the last dictation again.
+- Style > Clean-up fits spaces and capitals around the cursor or selection.
+- Try again on Home or in the pill menu copies a fresh transcript of the last recording.
+- Ctrl+Alt+L switches between Auto, Marathi + English, Hindi + English and English. PyCharm also uses Ctrl+Alt+L. Change it under Settings > Shortcuts.
 - **Your voice:** if you switch it on (Meetings page), BolType learns your voice from your dictations and marks you as "You" in call notes. Only numbers are kept, encrypted, on this PC; one button deletes them.
 - **Calls:** notes start and stop by themselves with a Google Meet, Zoom, Teams or other call; Meetings page to change that. BolType only asks Windows which program uses the microphone.
 - **Meetings:** Ctrl+Alt+N starts and stops note taking in any app. It writes down your microphone and what the PC plays, live, then makes a title, summary, decisions and to-do list. You can add your own notes, ask questions about it, copy it or save it as a file.

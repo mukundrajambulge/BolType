@@ -17,8 +17,10 @@ advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 
 KEYS = {"Right Ctrl": 0xA3, "Right Alt": 0xA5, "F8": 0x77, "F9": 0x78, "Pause": 0x13}
 MODIFIERS = (0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C)
-SHORTCUTS = {"again": "Ctrl+Alt+Z", "edit": "Ctrl+Alt+X", "write": "Ctrl+Alt+W", "meeting": "Ctrl+Alt+N"}
-HOTKEYS = {"again": 1, "edit": 2, "write": 9, "meeting": 10}
+SHORTCUTS = {"again": "Ctrl+Alt+Z", "edit": "Ctrl+Alt+X", "write": "Ctrl+Alt+W", "meeting": "Ctrl+Alt+N", "language": "Ctrl+Alt+L"}
+HOTKEYS = {"again": 1, "edit": 2, "write": 9, "meeting": 10, "language": 11}
+HOT_ACTIONS = {hid: action for action, hid in HOTKEYS.items()}
+MOD_BITS = {0xA0: 4, 0xA1: 4, 0xA2: 2, 0xA3: 2, 0xA4: 1, 0xA5: 1}
 
 
 def parse_shortcut(text):
@@ -121,6 +123,7 @@ class KeyListener:
         self.typed_since = True  # another key was pressed since the last dictation
         self.ready = self.again = False
         self.rewrites, self.write, self.meeting = [], False, False
+        self.language_key, self.language_down, self.mods, self.stop_on_release = None, None, set(), False
         threading.Thread(target=self._run, daemon=True, name="keys").start()
 
     def _register(self):
@@ -139,6 +142,7 @@ class KeyListener:
             else:
                 ok[action] = False
         self.again, self.write, self.meeting, self.taken = ok.get("again", False), ok.get("write", False), ok.get("meeting", False), taken
+        self.language_key = parse_shortcut(sc.get("language", SHORTCUTS["language"])) if ok.get("language") else None
 
     def _run(self):
         self.hwnd = user32.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, w.HWND(-3), None, None, None)  # receives messages, never visible
@@ -152,10 +156,14 @@ class KeyListener:
                 self._register()
                 self.on_action("shortcuts")
             if msg.message == 0x312:
-                self.on_action({1: "again", 2: "edit", 9: "write", 10: "meeting"}.get(msg.wParam, f"rewrite{msg.wParam - 3}"))
+                self.hotkey(msg.wParam)
             if msg.message == 0xFF:
                 self._raw(msg.lParam)
             user32.DefWindowProcW(msg.hWnd, msg.message, msg.wParam, msg.lParam)
+
+    def hotkey(self, hid):
+        if hid != HOTKEYS["language"]:  # only raw input can distinguish AltGr
+            self.on_action(HOT_ACTIONS.get(hid, f"rewrite{hid - 3}"))
 
     def _raw(self, handle):
         key, size = RAWKEY(), w.UINT(ctypes.sizeof(RAWKEY))
@@ -172,17 +180,44 @@ class KeyListener:
 
     def handle(self, vk, down):
         with self.lock:
-            if vk == self.vk:
-                actions = self.machine.trigger(down, time.monotonic())
+            bit = MOD_BITS.get(vk, 0)
+            if bit:
+                (self.mods.add if down else self.mods.discard)(vk)
+            required, letter = self.language_key or (0, None)
+            altgr = 0xA2 in self.mods and 0xA5 in self.mods and 0xA4 not in self.mods
+            if vk == self.language_down:
+                if not down:
+                    self.language_down = None
+                return
+            if down and vk == letter and not altgr and sum({MOD_BITS[k] for k in self.mods}) == required:
+                self.language_down = vk
+                self.stop_on_release = False
+                actions = ["language"]
+            elif vk == self.vk:
+                now = time.monotonic()
+                short = self.machine.state == "holding" and now - self.machine.since < 0.4
+                if down and required & bit and self.machine.state == "locked" and not self.machine.down:
+                    self.stop_on_release = True
+                    return
+                actions = self.machine.trigger(True, now) if not down and self.stop_on_release else []
+                self.stop_on_release = False
+                actions += self.machine.trigger(down, now)
+                if actions == ["cancel"] and self.machine.last_tap == now:
+                    actions = ["tap"]
+                elif short and actions == ["finish"]:
+                    actions = ["finish_short"]
             else:
+                if down and not bit:
+                    self.stop_on_release = False
                 if down and vk not in MODIFIERS:
                     self.typed_since = True
-                actions = self.machine.key(vk, down)
+                actions = [] if bit or altgr and vk != KeyMachine.ESC else self.machine.key(vk, down)
         for a in actions:
             self.on_action(a)
 
     def click(self):
         with self.lock:
+            self.stop_on_release = False
             actions = self.machine.click()
         for a in actions:
             self.on_action(a)
@@ -190,10 +225,12 @@ class KeyListener:
     def reset(self):
         with self.lock:
             self.machine.reset()
+            self.stop_on_release = False
 
     def set_key(self, vk):
         with self.lock:
             self.vk, self.machine = vk, KeyMachine()
+            self.stop_on_release = False
 
     def set_shortcuts(self, d):
         with self.lock:
@@ -313,11 +350,11 @@ def copy_selection():
     return False
 
 
-def type_text(text, program=""):
+def type_text(text, program="", window=None):
     """Types the characters themselves, so any script works with any keyboard layout and the clipboard is left alone."""
     if program in TERMINALS:
         text = " ".join(text.split())  # a line break could run a command
-    if not hands_off():
+    if not hands_off() or window is not None and user32.GetForegroundWindow() != window:
         return False
     events = []
     for ch in text:
@@ -376,7 +413,7 @@ def start_with_windows(on):
                 pass
 
 
-VERSION = "30"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "31"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]

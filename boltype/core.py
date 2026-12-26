@@ -120,6 +120,19 @@ def is_silent(x):
     return bool(top < -75 or (top < -40 and top - np.percentile(db, 10) < 8))
 
 
+def empty_reason(audio, short=False):
+    if short:
+        return "Hold the key while you speak"
+    if not len(audio):
+        return "Didn't hear anything"
+    peak = np.max(np.abs(audio))
+    if peak == 0:
+        return "The microphone sends no sound"
+    if peak < 0.01 or len(audio) >= WINDOW and np.percentile(levels(audio), 95) < -48:
+        return "I couldn't hear you. Speak a little closer"
+    return "I heard sound but no words"
+
+
 def boost(x):
     """The models want a normal volume; laptop microphones are often quiet."""
     peak = float(np.abs(x).max()) if len(x) else 0
@@ -750,6 +763,32 @@ def capitals(text):
     """Capital letter at the start of English sentences, and for "I"."""
     text = re.sub(r"(?<![\w'])i(?=$|[\s,.?!']|'(?:m|ve|ll|d)\b)", "I", text)
     return re.sub(r"(^|[.!?]\s+|\n)([a-z])", lambda m: m[1] + m[2].upper(), text)
+
+
+def fit(text, before, after, keep=()):
+    """Fit a dictation between known edges of a caret or selection."""
+    if not text.strip() or before is None or after is None:
+        return text
+    left = re.sub(r"[^\S\r\n\v\f\x85\u2028\u2029]+$", "", before)
+    right = re.sub(r"^[^\S\r\n\v\f\x85\u2028\u2029]+", "", after)
+    devanagari = bool(re.search(r"[\u0900-\u097F]", text))
+    first = re.match(r"""[ "'“‘(\[{]*([^\W\d_]+(?:['’][^\W\d_]+)?)""", text)
+    if first and not devanagari and left and (left[-1].isalnum() or left[-1] in ",;)]}"):
+        word = first[1]
+        key = word.casefold().replace("’", "'")
+        if key not in {"i", "i'm", "i'll", "i've", "i'd"} and not any(c.isupper() for c in word[1:]) \
+                and not any(name.strip() and key == name.split()[0].casefold().replace("’", "'") for name in keep):
+            i = first.start(1)
+            text = text[:i] + text[i].lower() + text[i + 1:]
+    if before and not before[-1].isspace() and before[-1] not in "([{\"'“‘-–—/@#" and not text[0].isspace() and text[0] not in ",.?!;:)]}।":
+        text = " " + text
+    continues = right and (right[0].islower() or right[0] == "," or devanagari and "\u0904" <= right[0] <= "\u0963" and right[0].isalpha())
+    tail = text.rstrip()
+    if continues and tail[-1:] in ((".", "।") if devanagari else (".",)) and tail[-2:-1] not in (".", "!", "?", "।"):
+        text = tail[:-1] + text[len(tail):]
+    if after and after[0].isalnum() and text and not text[-1].isspace():
+        text += " "
+    return text
 
 
 def tidy(text, corrections=(), dictionary=(), roman=False, marks=True, clean=True, leave_out=()):

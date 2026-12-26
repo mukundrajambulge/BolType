@@ -135,6 +135,47 @@ class Reader:
             for x in (part, ranges, pattern, box):
                 _release(x)
 
+    def around(self, pid, log=lambda e: None):
+        """Up to 200 characters on either side of one caret or selection."""
+        box, pattern, ranges, left, right = P(), P(), P(), P(), P()
+        secret, owner, length, compared, moved = w.BOOL(), ctypes.c_int(), ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+        try:
+            _call(self.ui, 8, [P], ctypes.byref(box))
+            _call(box, 35, [P], ctypes.byref(secret))
+            _call(box, 20, [P], ctypes.byref(owner))
+            if secret.value or owner.value != pid:
+                return None
+            _call(box, 14, [ctypes.c_int, P, P], 10014, ctypes.byref(GUID("32eba289-3583-42c9-9c59-3b6d9a1e9b6a")), ctypes.byref(pattern))
+            if not pattern:
+                return None
+            _call(pattern, 5, [P], ctypes.byref(ranges))
+            if not ranges:
+                return None
+            _call(ranges, 3, [P], ctypes.byref(length))
+            if length.value != 1:
+                return None
+            _call(ranges, 4, [ctypes.c_int, P], 0, ctypes.byref(left))
+            if not left:
+                return None
+            _call(left, 3, [P], ctypes.byref(right))
+            if not right:
+                return None
+            _call(left, 5, [ctypes.c_int, P, ctypes.c_int, P], 0, right, 1, ctypes.byref(compared))
+            if compared.value > 0:
+                return None
+            if compared.value < 0:
+                _call(left, 15, [ctypes.c_int, P, ctypes.c_int], 1, left, 0)
+                _call(right, 15, [ctypes.c_int, P, ctypes.c_int], 0, right, 1)
+            _call(left, 14, [ctypes.c_int, ctypes.c_int, ctypes.c_int, P], 0, 0, -200, ctypes.byref(moved))
+            _call(right, 14, [ctypes.c_int, ctypes.c_int, ctypes.c_int, P], 1, 0, 200, ctypes.byref(moved))
+            return self._text(left, 12, -1)[-200:], self._text(right, 12, -1)[:200]
+        except (OSError, ValueError) as e:
+            log(e)
+            return None
+        finally:
+            for x in (right, left, ranges, pattern, box):
+                _release(x)
+
 
 class Learner:
     """watch() after each dictation; found(heard, written, reader) is called from its thread for each fix."""

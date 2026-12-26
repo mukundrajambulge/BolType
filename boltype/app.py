@@ -20,15 +20,15 @@ from .context import Context
 from .myvoice import MyVoice
 from .quiet import Quiet
 from .drive import Drive, Problem, day_page, notes_page, page
-from .core import enter_said, RATE, apply_corrections, code_words, cut_point, for_chat, join, paragraphs, tidy, to_roman
+from .core import enter_said, RATE, apply_corrections, code_words, cut_point, empty_reason, fit, for_chat, join, paragraphs, tidy, to_roman
 from .engine import Engine
 from .learn import Learner, fixes, judge
-from .window import Window
+from .window import Home, Window
 
 FOLDER = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "BolType")
 MODES = {"auto": "Auto (Hindi, Marathi, English and mixed)", "hi": "Hindi + English", "mr": "Marathi + English", "en": "English only"}
 DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "roman": False, "marks": True, "show_pill": True, "sounds": False, "idle_minutes": 5,
-            "keep_history": True, "dictionary": [], "corrections": [], "welcomed": False, "theme": "", "startup_set": False, "pill_at": None, "clean": True, "leave_out": [],
+            "keep_history": True, "dictionary": [], "corrections": [], "welcomed": False, "theme": "", "startup_set": False, "pill_at": None, "clean": True, "fit": True, "leave_out": [],
             "styles": {}, "shortcuts": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": False, "summary_language": "English", "notes_kind": "meeting", "paragraphs": True, "guided": False, "quiet": True, "screen_names": True, "code": True,
             "rewrites": [["Polish", "Improve the wording: clear, correct and natural. Keep the meaning and the language."], ["Shorter", "Make this shorter. Keep every fact."],
                          ["To English", "Translate to natural English."], ["AI prompt", "Turn this into a clear prompt for an AI assistant: the goal, the details, and what the result should look like."]]}
@@ -84,13 +84,13 @@ class Store:
         self._write("settings.json", self.data)
 
     def backup(self):
-        names = ("mode", "key", "roman", "marks", "clean", "leave_out", "dictionary", "corrections", "snippets", "rewrites", "styles", "apps", "my_name", "theme", "sounds", "show_pill", "say_enter", "summary_language", "notes_kind", "auto_meeting", "grammar", "learn", "shortcuts")
+        names = ("mode", "key", "roman", "marks", "clean", "fit", "leave_out", "dictionary", "corrections", "snippets", "rewrites", "styles", "apps", "my_name", "theme", "sounds", "show_pill", "say_enter", "summary_language", "notes_kind", "auto_meeting", "grammar", "learn", "shortcuts")
         return {"boltype": 1, "settings": {k: self.data[k] for k in names if k in DEFAULTS and k in self.data}}
 
     def restore(self, d):
         if not isinstance(d, dict) or "boltype" not in d or not isinstance(d.get("settings"), dict):
             return False
-        names = ("mode", "key", "roman", "marks", "clean", "leave_out", "dictionary", "corrections", "snippets", "rewrites", "styles", "apps", "my_name", "theme", "sounds", "show_pill", "say_enter", "summary_language", "notes_kind", "auto_meeting", "grammar", "learn", "shortcuts")
+        names = ("mode", "key", "roman", "marks", "clean", "fit", "leave_out", "dictionary", "corrections", "snippets", "rewrites", "styles", "apps", "my_name", "theme", "sounds", "show_pill", "say_enter", "summary_language", "notes_kind", "auto_meeting", "grammar", "learn", "shortcuts")
         merge = ("dictionary", "corrections", "snippets", "leave_out")
         for k, v in d["settings"].items():
             if k not in names or k not in DEFAULTS or type(v) is not type(DEFAULTS[k]):
@@ -131,9 +131,10 @@ class Store:
 
     def remember(self, text, raw=""):
         if self["keep_history"]:
-            self.history = ([{"time": time.strftime("%Y-%m-%d %H:%M"), "text": text, **({"raw": raw} if raw and raw != text else {})}] + self.history)[:50000]
+            entry = {"time": time.strftime("%Y-%m-%d %H:%M"), "text": text, **({"raw": raw} if raw and raw != text else {})}
+            self.history = ([entry] + self.history)[:50000]
             self._write("history.json", self.history)
-            self.to_send(self.history[0]["time"][:10])
+            self.to_send(entry["time"][:10])
 
     def count(self, text, seconds):
         """Only numbers: words and seconds per day."""
@@ -288,6 +289,7 @@ class Controller(QObject):
     meeting_changed, answered = Signal(), Signal(object, str)
     fixed, lesson, said, drive_changed = Signal(str, str, bool), Signal(), Signal(str), Signal(str)
     sent, called, signed_in, newer = Signal(str, str), Signal(str), Signal(), Signal()
+    retried = Signal(str, str, str)
 
     def __init__(self, store, engine):
         super().__init__()
@@ -321,7 +323,11 @@ class Controller(QObject):
         self.ahead_lock, self.opener = threading.Lock(), ThreadPoolExecutor(1, "microphone")
         self.opener.submit(self._open_ahead)
         self.finished.connect(self._deliver)
+        self.retried.connect(self._deliver_retry)
         self.note_timer = QTimer(self, singleShot=True, timeout=lambda: self.set("idle"))
+        self.language_note, self.recording = "", None
+        self.language_timer = QTimer(self, singleShot=True, timeout=self._clear_language)
+        self.recording_timer = QTimer(self, singleShot=True, timerType=Qt.PreciseTimer, timeout=self.clear_recording)
         self.ticker = QTimer(self, interval=400, timeout=self._tick)
         self.idle = QTimer(self, interval=20000, timeout=self._idle)
         self.idle.start()
@@ -444,7 +450,9 @@ class Controller(QObject):
             self.begin()
         elif action == "lock" and self.session:
             self.set("free")
-        elif action == "finish":
+        elif action in ("finish", "finish_short"):
+            if action == "finish_short" and self.session:
+                self.session["short"] = True
             self.finish()
         elif action == "edit":
             self.edit()
@@ -452,6 +460,9 @@ class Controller(QObject):
             self.toggle_meeting()
         elif action == "write":
             self.compose()
+        elif action == "language":
+            modes = list(Home.SPEAK)
+            self.set_mode(modes[(modes.index(self.store["mode"]) + 1) % len(modes)], announce=True)
         elif action.startswith("rewrite"):
             i = int(action[7:])
             if i < len(self.store["rewrites"]) and self.store["rewrites"][i][1]:
@@ -461,13 +472,84 @@ class Controller(QObject):
                 self.worker.submit(self._again, self.store.history[0]["text"])
         elif action == "shortcuts":
             self.changed.emit()
-        elif action == "cancel" and self.session:
+        elif action in ("cancel", "tap") and self.session:
             self.session["cancelled"] = True
-            self._end()
+            s = self._end()
             self.set("idle")
+            if action == "tap":
+                try:
+                    self._keep_recording(s, s["recorder"].take(True), short=True)
+                except Exception as e:
+                    log(e)
+                self.show(empty_reason((), short=True), 5)
 
     def hot(self, action):
         return win.shortcut(self.store, action)
+
+    def set_mode(self, mode, announce=False):
+        try:
+            if mode != self.store["mode"]:
+                self.store["mode"] = mode
+        except Exception as e:
+            log(e)
+        if self.session and not self.session.get("ending"):
+            self.session["mode"] = mode
+        if announce:
+            self.language_note = Home.SPEAK[mode]
+            self.language_timer.start(2000)
+        self.changed.emit()
+
+    def _clear_language(self):
+        self.language_note = ""
+        self.changed.emit()
+
+    def clear_recording(self):
+        self.recording = None
+        self.recording_timer.stop()
+        self.changed.emit()
+
+    def can_retry(self):
+        return bool(self.recording and time.monotonic() < self.recording[0] and not self.session and self.phase != "working")
+
+    def retry_choices(self, menu):
+        for mode, text in Home.SPEAK.items():
+            menu.addAction(text, lambda m=mode: self.retry(m))
+
+    def _keep_recording(self, s, audio, short=False):
+        left, parts = 120 * RATE, []
+        for chunk in (*s.get("chunks", ()), audio):
+            parts.append(chunk[:left])
+            left -= len(parts[-1])
+            if not left:
+                break
+        if left < 120 * RATE:
+            self.recording = (time.monotonic() + 600, np.concatenate(parts, dtype=np.float32), short, s.setdefault("profile", {}))
+            self.recording_timer.start(600000)
+            self.changed.emit()
+        else:
+            self.clear_recording()
+
+    def retry(self, mode):
+        if not self.can_retry():
+            return
+        try:
+            _, audio, short, profile = self.recording
+            self.set("working")
+            self.worker.submit(self._retry, audio, mode, short, profile)
+        except Exception as e:
+            log(e)
+            self.finished.emit(e, "", "")
+
+    def _retry(self, audio, mode, short, profile):
+        s = {"mode": mode, "language": None, "texts": [], "cancelled": False, "edit": None, "retry": True, "short": short, "audio": audio, "profile": profile}
+        try:
+            while (n := cut_point(audio)) is not None:
+                self._piece(s, audio[:n])
+                audio = audio[n:]
+            self._last(s, audio)
+        except Exception as e:
+            log(e)
+            self.finished.emit(e, "", "")
 
     def compose(self):
         """Ctrl+Alt+W: listen to what is needed, then write it where the cursor is."""
@@ -566,7 +648,7 @@ class Controller(QObject):
             self.show(why_no_microphone(), 6)
             return
         self.levels = [0.0] * 14
-        self.session = {"recorder": recorder, "mode": self.store["mode"], "language": None, "texts": [], "cancelled": False, "started": time.time(), "edit": editing}
+        self.session = {"recorder": recorder, "mode": self.store["mode"], "language": None, "texts": [], "chunks": [], "used_modes": [], "cancelled": False, "started": time.time(), "edit": editing}
         self.set("recording")
         self._sound("begin")
         try:
@@ -576,8 +658,9 @@ class Controller(QObject):
         except Exception as e:
             log(e)
         try:
-            if (self.store["screen_names"] or self.store["code"]) and not editing:
-                self.session["context"] = self.context.look()
+            scan = self.store["screen_names"] or self.store["code"]
+            if (scan or self.store["fit"]) and not editing:
+                self.session["context"] = self.context.look(scan)
         except Exception as e:
             log(e)
         self.worker.submit(self.engine.prepare, self.store["mode"], bool(editing) or self.store["grammar"])  # loads while you are still talking
@@ -585,7 +668,7 @@ class Controller(QObject):
 
     def _tick(self):
         s = self.session
-        if not s:
+        if not s or s.get("ending"):
             return
         if self.engine.remote and s["mode"] == "auto" and not s.get("asked") and len(s["recorder"].parts) >= 60:  # 3 s
             s["asked"] = True
@@ -593,6 +676,7 @@ class Controller(QObject):
         piece = s["recorder"].take()
         if piece is not None:
             s["asked"] = False
+            s["chunks"].append(piece)
             self.worker.submit(self._piece, s, piece)
         if time.time() - s["started"] > LONGEST:
             self.keys.reset()
@@ -601,20 +685,27 @@ class Controller(QObject):
     def _language(self, s, audio):
         """Finds out the language while you are still talking, so the text comes sooner."""
         try:
-            s["language"] = None if s["cancelled"] or self.engine.silent(audio) else self.engine.language(audio)
+            language = None if s["cancelled"] or self.engine.silent(audio) else self.engine.language(audio)
+            s["language"] = language if s["mode"] == "auto" else None
         except Exception as e:
             log(e)
 
     def _piece(self, s, audio):
         if not s["cancelled"]:
+            mode = s["mode"]
             language, s["language"] = s["language"], None
-            if len(audio) < 3 * RATE:  # too short to hear the language in
+            if mode != "auto" or s.get("before_mode", mode) != mode:
+                language = None
+            elif len(audio) < 3 * RATE:  # too short to hear the language in
                 language = language or s.get("before")
-            text, language = self.engine.transcribe(audio, s["mode"], language)
+            text, language = self.engine.transcribe(audio, mode, language)
             if text and len(audio) > len(s.get("voice", ())):
                 s["voice"] = audio
-            s["before"] = language or s.get("before")
+            s["before"] = language or (s.get("before") if s.get("before_mode") == mode else None)
+            s["before_mode"] = mode
             s["texts"].append(text)
+            if "used_modes" in s:
+                s["used_modes"].append(mode)
 
     def _end(self):
         s, self.session = self.session, None
@@ -640,50 +731,95 @@ class Controller(QObject):
         if self.session is not s:
             return
         self._end()
-        self.worker.submit(self._last, s, s["recorder"].take(True))
+        audio = s["recorder"].take(True)
+        if "chunks" in s:
+            try:
+                self._keep_recording(s, audio, s.get("short", False))
+            except Exception as e:
+                log(e)
+        self.worker.submit(self._last, s, audio)
 
     def _last(self, s, audio):
         try:
+            if s.get("cancelled"):
+                return
             self._piece(s, audio)
+            mode = s.get("mode")
+            if any(used != mode for used in s.get("used_modes", ())):
+                for i, (chunk, used) in enumerate(zip(s["chunks"], s["used_modes"])):
+                    if used != mode:
+                        try:
+                            text, _ = self.engine.transcribe(chunk, mode)
+                            if text.strip():
+                                s["texts"][i] = text
+                        except Exception as e:
+                            log(e)
             d = self.store.data
             if s["edit"]:
                 return self._change(s)
-            text = tidy(join(s["texts"]), d["corrections"], d["dictionary"], d["roman"], d["marks"], d["clean"], d["leave_out"])
+            raw, retry = join(s["texts"]), s.get("retry", False)
+            text = tidy(raw, d["corrections"], d["dictionary"], d["roman"], d["marks"], d["clean"], d["leave_out"])
             text, enter = enter_said(text) if d["say_enter"] else (text, False)
             if d["grammar"] and self.engine.editor and self.engine.where == "server" and len(text.split()) >= 8 and "\n" not in text \
                     and not re.search(r"[\u0900-\u097F]", "".join(s["texts"])):  # English only: the model spoils mixed text
                 text = self.engine.editor.clean(text)
-            window, program, problem = win.target() if text else (None, "", None)
+            if retry:
+                profile = s["profile"]
+                window, program, problem = None, profile.get("program", ""), None
+                kind, style = profile.get("style", ("other", ""))
+            else:
+                window, program, problem = win.target() if text else (None, "", None)
+                kind, style = self.style(window, program) if text else ("other", "")
+                if text and "profile" in s:
+                    s["profile"].update(program=program, style=(kind, style))
             ticket = s.get("context")
             if text and window and program not in win.TERMINALS and d["screen_names"]:
                 try:
                     text = self.context.spell(text, ticket, window)
                 except Exception as e:
                     log(e)
-            if text and window and program in win.EDITORS and d["code"]:
+            if text and program in win.EDITORS and d["code"]:
                 idents = []
-                try:
-                    idents = self.context.identifiers(ticket, window)
-                except Exception as e:
-                    log(e)
+                if window:
+                    try:
+                        idents = self.context.identifiers(ticket, window)
+                    except Exception as e:
+                        log(e)
                 text = code_words(text, idents)
-            if d["paragraphs"] and window and program not in win.TERMINALS and program not in win.EDITORS and self.style(window, program)[0] != "chat":
+            if d["paragraphs"] and (window or retry) and program not in win.TERMINALS and program not in win.EDITORS and kind != "chat":
                 text = paragraphs(text)
             text = apply_corrections([[a, b.replace("\n", "\\n")] for a, b in d["snippets"]], text)
-            self.raw = join(s["texts"])
+            if retry:
+                text = for_chat(text, style) if text else ""
+                return self.retried.emit(text, raw, "" if text else empty_reason(s["audio"], s["short"]))
+            self.raw = raw
             if text:
                 self.store.count(text, s.get("seconds", 0))
-                text = for_chat(text, self.style(window, program)[1])
+                text = for_chat(text, style)
                 if window == self.last_window and not self.keys.typed_since and text[0] not in ",.?!\n" and self.last_text[-1:] != "\n":
                     typed = " " + text  # two dictations in a row don't stick together
                 else:
                     typed = text
-                if not problem and not win.type_text(typed, program):
-                    problem = "failed"
+                fitted = False
+                if not problem and window and program not in win.TERMINALS and d.get("fit") and ticket:
+                    try:
+                        edges = self.context.around(ticket, window)
+                        if edges is not None and None not in edges[:2]:
+                            before, after, names = edges
+                            keep = set(names if d["screen_names"] else ())
+                            keep.update(name.split()[0] for name in (*d["dictionary"], d["my_name"], *(b for _, b in d["corrections"])) if name.strip())
+                            typed = fit(text, before, after, keep)
+                            fitted = True
+                    except Exception as e:
+                        log(e)
+                if not problem:
+                    options = {"window": window} if fitted else {}
+                    if not win.type_text(typed, program, **options):
+                        problem = "failed"
                 if not problem:
                     self.last_window, self.last_text, self.keys.typed_since = window, text, False
                     if d["learn"] and program not in win.TERMINALS and not enter:
-                        self.learner.watch(text)
+                        self.learner.watch(typed.strip() if fitted else text)
             if enter and not problem:
                 if not text:
                     window, program, problem = win.target()
@@ -691,6 +827,11 @@ class Controller(QObject):
                 if problem in (None, "entered") and program not in win.TERMINALS:  # there it would run a command
                     win.press_enter(window)
                     self.last_window = None  # what comes next starts a new text
+            if not text and not problem:
+                try:
+                    problem = empty_reason(np.concatenate([*s.get("chunks", ()), audio]), s.get("short", False))
+                except Exception as e:
+                    log(e)
             self.finished.emit(None, text, problem or "")
             if text and d["learn_voice"] and self.my_voice.wants_more() and len(s.get("voice", ())) >= 3 * RATE:
                 self.watcher.submit(self._learn_voice, s["voice"])
@@ -988,7 +1129,8 @@ class Controller(QObject):
         elif problem == "unwritten":
             self.show("Couldn't write it. Your server may not be reachable; try again", 6)
         elif not text:
-            self.show("Didn't hear anything", 1.5)
+            self.raw = ""
+            self.show({"password": "BolType doesn't type into password fields", "admin": "That app runs as administrator", "nowhere": "No text field"}.get(problem, problem or "Didn't hear anything"), 5)
         elif problem == "password":
             self.show("BolType doesn't type into password fields")
             return
@@ -999,6 +1141,19 @@ class Controller(QObject):
                 QGuiApplication.clipboard().setText(text)
                 why = {"admin": "That app runs as administrator", "nowhere": "No text field"}.get(problem, "Couldn't type here")
                 self.show(f"{why}. Click where you want it, then Ctrl+V", 8)
+
+    def _deliver_retry(self, text, raw, problem):
+        if self.phase == "working" and not self.session:
+            self.set("idle")
+        try:
+            if text:
+                QGuiApplication.clipboard().setText(text)
+                self.show("Copied. Press Ctrl+V to insert it")
+                self.store.remember(text, raw)
+            else:
+                self.show(problem, 5)
+        except Exception as e:
+            log(e)
 
     def _sound(self, which):
         if self.store["sounds"]:
@@ -1036,6 +1191,8 @@ class Pill(QWidget):
 
     def goal(self):
         p = self.c.phase
+        if self.c.language_note:
+            return QFontMetrics(self.font_).horizontalAdvance(self.c.language_note) + 36.0, 38.0
         if p == "idle":
             return (60.0, 24.0) if self.hover else (42.0, 9.0)
         if p == "note":
@@ -1043,7 +1200,7 @@ class Pill(QWidget):
         return (190.0 if p == "free" else 124.0), 38.0
 
     def refresh(self):
-        if self.c.phase == "idle" and not self.c.store["show_pill"]:
+        if self.c.phase == "idle" and not self.c.language_note and not self.c.store["show_pill"]:
             self.hide()
             return
         width = int(max(self.goal()[0], self.shape[0], 72)) + 8
@@ -1095,14 +1252,18 @@ class Pill(QWidget):
         p.fillRect(self.rect(), QColor(0, 0, 0, 1))  # so the thin idle line is easy to click
         (sw, sh), phase, mid = self.shape, self.c.phase, QPointF(self.width() / 2, self.height() / 2)
         box = QRectF(mid.x() - sw / 2, mid.y() - sh / 2, sw, sh)
-        quiet = phase == "idle" and not self.hover
+        language = self.c.language_note
+        quiet = phase == "idle" and not language and not self.hover
         p.setPen(QColor(255, 255, 255, 60))
         p.setBrush(QColor(128, 128, 128, 120) if quiet else QColor(18, 20, 26, 240))
         p.drawRoundedRect(box, sh / 2, sh / 2)
         p.setClipRect(box)
         p.setPen(Qt.NoPen)
         p.setBrush(Qt.white)
-        if phase == "idle" and self.hover:
+        if language:
+            p.setPen(Qt.white); p.setFont(self.font_)
+            p.drawText(box, Qt.AlignCenter, language)
+        elif phase == "idle" and self.hover:
             p.drawEllipse(mid, 4, 4)
         elif phase in ("recording", "free"):
             for i, v in enumerate(self.c.levels):
@@ -1119,9 +1280,9 @@ class Pill(QWidget):
             for i in range(3):
                 p.setBrush(QColor(255, 255, 255, int(90 + 165 * max(0, np.sin(time.time() * 7 - i * 0.9)))))
                 p.drawEllipse(QPointF(mid.x() - 12 + i * 12, mid.y()), 3, 3)
-        if self.c.meeting and self.c.meeting.state == "listening" and phase == "idle" and not self.hover:
+        if self.c.meeting and self.c.meeting.state == "listening" and phase == "idle" and not language and not self.hover:
             p.setClipping(False); p.setBrush(QColor(235, 64, 52)); p.drawEllipse(mid, 4.5, 4.5)  # taking meeting notes
-        if phase == "note":
+        if phase == "note" and not language:
             p.setPen(Qt.white); p.setFont(self.font_)
             p.drawText(box, Qt.AlignCenter, self.c.note)
 
@@ -1190,11 +1351,18 @@ class App:
             a = QAction(text, self.menu, checkable=True); group.addAction(a); self.menu.addAction(a)
             a.triggered.connect(lambda _=False, m=mode: self.settings.mode.setCurrentIndex(list(MODES).index(m)))
             a.setData(mode)
-        self.menu.aboutToShow.connect(lambda: [a.setChecked(a.data() == self.store["mode"]) for a in group.actions()])
+        def follow_mode():
+            for a in group.actions():
+                a.setChecked(a.data() == self.store["mode"])
+        self.c.changed.connect(follow_mode)
+        follow_mode()
         self.menu.addSeparator()
         self.note_taker = self.menu.addAction("", self._meeting)
         self.menu.aboutToShow.connect(lambda: self.note_taker.setText("Stop the meeting and summarise" if self._listening() else "Take meeting notes"))
         self.menu.addAction("Copy the last dictation", lambda: self.store.history and QGuiApplication.clipboard().setText(self.store.history[0]["text"]))
+        retry = self.menu.addMenu("Try the last recording again")
+        self.c.retry_choices(retry)
+        self.menu.aboutToShow.connect(lambda: retry.setEnabled(self.c.can_retry()))
         self.menu.addAction("Move the pill back to the bottom", lambda: self.pill.back_to_bottom())
         self.menu.addAction("Open BolType", self.open_settings)
         self.menu.addAction("Quit BolType", self.qt.quit)
@@ -1203,6 +1371,7 @@ class App:
         self.tray.setToolTip("BolType"); self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(lambda why: self.open_settings() if why == QSystemTrayIcon.Trigger else None)
         self.tray.show()
+        self.qt.aboutToQuit.connect(self.c.clear_recording)
         self.qt.aboutToQuit.connect(lambda: self.c.quiet.close(2))
 
     def _listening(self):

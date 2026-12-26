@@ -5,9 +5,9 @@ import os
 import re
 import time
 
-from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QSignalBlocker, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QKeySequence, QPainter
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QKeySequenceEdit, QLabel, QLayout, QLineEdit, QListWidget, QMessageBox,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QKeySequenceEdit, QLabel, QLayout, QLineEdit, QListWidget, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from . import drive, meeting, win
@@ -244,6 +244,7 @@ class Home(Page):
         self.box.addLayout(row(label("What you said", "head"), self.find))
         self.list = QVBoxLayout(); self.list.setSpacing(8); self.box.addLayout(self.list); self.box.addStretch()
         self.limit, self.editing = 25, None
+        self.retry_button = None
         w.c.changed.connect(self.state)
 
     def note(self):
@@ -264,14 +265,16 @@ class Home(Page):
         b.setText("Saved"); b.setEnabled(False)
 
     def start(self):
-        if self.c.phase == "idle":
+        if self.c.phase in ("idle", "note"):
             self.try_.setFocus()
-        if self.c.phase in ("idle", "free"):
+        if self.c.phase in ("idle", "note", "free"):
             self.c.keys.click()
 
     def state(self):
         self.speech.setText("\ue950  " + self.c.speech_place())
         self.speak[self.store["mode"]].setChecked(True)
+        if self.retry_button:
+            self.retry_button.setVisible(self.c.can_retry())
         on = self.c.phase in ("free", "recording")
         text = "Stop and write it" if on else "Writing…" if self.c.phase == "working" else "Start talking"
         if self.talk.text() != text:
@@ -288,6 +291,7 @@ class Home(Page):
         self.history()
 
     def history(self):
+        self.retry_button = None
         empty(self.list)
         q, day = self.find.text().lower(), None
         found = [h for h in self.store.history if q in h["text"].lower()]
@@ -306,9 +310,23 @@ class Home(Page):
                 box = QPlainTextEdit(h["text"]); box.setFixedHeight(96); self.list.addWidget(card(box, row(None, button("Cancel", lambda: self.correct(None), "small"), button("Save", lambda h=h, box=box: self.corrected(h, box), "main"))))
                 QTimer.singleShot(0, box, box.setFocus)
                 continue
-            self.list.addWidget(card(label(h["text"], select=True), row(*tools)))
+            if h is self.store.history[0]:
+                self.list.addWidget(card(label(h["text"], select=True), flow(*tools, self.try_again())))
+            else:
+                self.list.addWidget(card(label(h["text"], select=True), row(*tools)))
+        if self.retry_button is None:
+            self.list.addLayout(row(self.try_again(), None))
         if len(found) > self.limit:
             self.list.addWidget(button("Show more", self.more))
+
+    def try_again(self):
+        self.retry_button = b = QPushButton("Try again", objectName="small")
+        b.setCursor(Qt.PointingHandCursor)
+        menu = QMenu(b)
+        self.c.retry_choices(menu)
+        b.setMenu(menu)
+        b.setVisible(self.c.can_retry())
+        return b
 
     def correct(self, h):
         self.editing = h; self.history()
@@ -849,6 +867,7 @@ class Style_(Page):
             checks.append(self.check("grammar", "Fix the grammar of English sentences (takes 1 to 4 seconds longer)"))
         self.box.addWidget(card(label("Clean-up", "head"), *checks, self.check("marks", 'Say "comma", "full stop", "question mark" or "new line" to write them'),
                                 self.check("paragraphs", "Split long dictations into paragraphs (not in chats)"),
+                                self.check("fit", "Fit into the sentence I'm in (spaces and capitals)"),
                                 self.check("code", "In code editors: variable and file names")))
         self.box.addStretch()
 
@@ -1022,6 +1041,7 @@ class Settings(Page):
         rows = ((f"Hold {key}", "Dictate", None), (f"{key} twice", "Hands-free; tap once to stop", None), ("Esc", "Throw it away", None),
                 ("", "Start or stop meeting notes", "meeting"), ("", "Say what you need, and it writes it", "write"),
                 ("", "Change the selected text by voice", "edit"), ("", "Type the last dictation again", "again"),
+                ("", "Switch the language I speak", "language"),
                 ("Ctrl + Shift + Alt + 1 to 4", "Rewrite the selected text", None))
         for i, (k, what, action) in enumerate(rows):
             if action:
@@ -1037,7 +1057,7 @@ class Settings(Page):
             self.keys.addWidget(label(what), i, 1)
 
     def keys_state(self):
-        taken = [win.shortcut(self.store, a) for a in ("meeting", "write", "edit", "again") if self.c.keys.taken.get(a)]
+        taken = [win.shortcut(self.store, a) for a in win.SHORTCUTS if self.c.keys.taken.get(a)]
         hint = self.keys_error or ("Another app is already using: " + ", ".join(taken) + "." if taken else "")
         self.keys_hint.setText(hint); self.keys_hint.setVisible(bool(hint))
 
@@ -1252,7 +1272,9 @@ class Window(QWidget):
         c.newer.connect(self.update_.show)
         root = QHBoxLayout(self); root.setContentsMargins(0, 0, 0, 0); root.setSpacing(0); root.addWidget(side); root.addWidget(self.stack, 1)
         self.mode = self.pages["Settings"].mode
-        c.finished.connect(lambda *_: self.pages["Home"].fill() if self.isVisible() and self.stack.currentWidget() is self.pages["Home"] and self.pages["Home"].editing is None else None)
+        c.changed.connect(self.follow_mode)
+        c.finished.connect(self.refresh_home)
+        c.retried.connect(self.refresh_home)
         self.go("Home"); self.scheme()
         QGuiApplication.styleHints().colorSchemeChanged.connect(lambda _: self.dress())
 
@@ -1279,7 +1301,20 @@ class Window(QWidget):
     def go(self, name):
         self.buttons[name].setChecked(True); self.stack.setCurrentWidget(self.pages[name]); self.pages[name].fill()
 
+    def follow_mode(self):
+        if self.mode.currentData() != self.c.store["mode"]:
+            with QSignalBlocker(self.mode):
+                self.mode.setCurrentIndex(self.mode.findData(self.c.store["mode"]))
+
+    def refresh_home(self, *_):
+        home = self.pages["Home"]
+        if self.isVisible() and self.stack.currentWidget() is home and home.editing is None:
+            home.fill()
+
     def change(self, name, value):
+        if name == "mode":
+            self.c.set_mode(value)
+            return
         self.c.store[name] = value
         if name == "only_here":
             self.c.only_here(value); self.pages["Settings"].fill()
