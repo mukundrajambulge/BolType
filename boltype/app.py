@@ -23,6 +23,7 @@ from .drive import Drive, Problem, day_page, notes_page, page
 from .core import enter_said, RATE, apply_corrections, code_words, cut_point, empty_reason, fit, for_chat, join, paragraphs, tidy, to_roman
 from .engine import Engine
 from .learn import Learner, fixes, judge
+from .live import Live
 from .remote import guess_names
 from .recorder import Microphones, NO_MIC, Recorder
 from .window import Home, Window
@@ -31,17 +32,37 @@ FOLDER = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "BolTy
 MODES = {"auto": "Auto (Hindi, Marathi, English and mixed)", "hi": "Hindi + English", "mr": "Marathi + English", "en": "English only"}
 DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "roman": False, "marks": True, "show_pill": True, "sounds": False, "idle_minutes": 5,
             "keep_history": True, "dictionary": [], "corrections": [], "welcomed": False, "theme": "", "startup_set": False, "pill_at": None, "clean": True, "fit": True, "leave_out": [],
-            "styles": {}, "shortcuts": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "guess_names": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": False, "summary_language": "English", "notes_kind": "meeting", "paragraphs": True, "guided": False, "quiet": True, "screen_names": True, "code": True,
+            "styles": {}, "shortcuts": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "guess_names": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": True, "live": True, "summary_language": "English", "notes_kind": "meeting", "paragraphs": True, "guided": False, "quiet": True, "screen_names": True, "code": True,
             "rewrites": [["Polish", "Improve the wording: clear, correct and natural. Keep the meaning and the language."], ["Shorter", "Make this shorter. Keep every fact."],
                          ["To English", "Translate to natural English."], ["AI prompt", "Turn this into a clear prompt for an AI assistant: the goal, the details, and what the result should look like."]]}
 LONGEST = 600  # seconds, in case the key gets stuck
+MOVED = "You clicked or typed meanwhile. The full text is on Home"
+
+
+def _typing(text, spaced, edges, d):
+    if not text:
+        return "", False
+    if d.get("fit") and edges is not None and None not in edges[:2]:
+        before, after, names = edges
+        keep = set(names if d["screen_names"] else ())
+        keep.update(name.split()[0] for name in (*d["dictionary"], d["my_name"], *(b for _, b in d["corrections"])) if name.strip())
+        return fit(text, before, after, keep), True
+    return (" " + text if spaced and text[0] not in ",.?!\n" else text), False
 
 
 class Store:
     def __init__(self, folder=FOLDER):
         self.folder, self.all_notes = folder, None
         os.makedirs(folder, exist_ok=True)
-        self.data = {**DEFAULTS, **self._read("settings.json", {})}
+        saved = self._read("settings.json", {})
+        self.data = {**DEFAULTS, **saved}
+        if "live" not in saved:
+            self.data["say_enter"] = True
+            if saved:
+                try:
+                    self._write("settings.json", {**saved, "live": True, "say_enter": True})
+                except OSError as e:
+                    log(e)
         self.history = self._read("history.json", [])
         for name, known in (("mode", MODES), ("key", win.KEYS)):
             if self.data[name] not in known:
@@ -86,13 +107,13 @@ class Store:
         self._write("settings.json", self.data)
 
     def backup(self):
-        names = ("mode", "key", "roman", "marks", "clean", "fit", "leave_out", "dictionary", "corrections", "snippets", "rewrites", "styles", "apps", "my_name", "theme", "sounds", "show_pill", "say_enter", "summary_language", "notes_kind", "auto_meeting", "grammar", "guess_names", "learn", "shortcuts")
+        names = ("mode", "key", "roman", "marks", "clean", "fit", "leave_out", "dictionary", "corrections", "snippets", "rewrites", "styles", "apps", "my_name", "theme", "sounds", "show_pill", "live", "say_enter", "summary_language", "notes_kind", "auto_meeting", "grammar", "guess_names", "learn", "shortcuts")
         return {"boltype": 1, "settings": {k: self.data[k] for k in names if k in DEFAULTS and k in self.data}}
 
     def restore(self, d):
         if not isinstance(d, dict) or "boltype" not in d or not isinstance(d.get("settings"), dict):
             return False
-        names = ("mode", "key", "roman", "marks", "clean", "fit", "leave_out", "dictionary", "corrections", "snippets", "rewrites", "styles", "apps", "my_name", "theme", "sounds", "show_pill", "say_enter", "summary_language", "notes_kind", "auto_meeting", "grammar", "guess_names", "learn", "shortcuts")
+        names = ("mode", "key", "roman", "marks", "clean", "fit", "leave_out", "dictionary", "corrections", "snippets", "rewrites", "styles", "apps", "my_name", "theme", "sounds", "show_pill", "live", "say_enter", "summary_language", "notes_kind", "auto_meeting", "grammar", "guess_names", "learn", "shortcuts")
         merge = ("dictionary", "corrections", "snippets", "leave_out")
         for k, v in d["settings"].items():
             if k not in names or k not in DEFAULTS or type(v) is not type(DEFAULTS[k]):
@@ -226,6 +247,7 @@ class Controller(QObject):
         self.worker = ThreadPoolExecutor(1, "dictation")
         self.last_window, self.last_text = None, ""
         self.recent, self.finished_meeting = [], None
+        self.live_text, self.live_before = "", None
         self.drive, self.saving, self.drive_next, self.drive_told = Drive(store.folder), threading.Lock(), 0.0, False
         self.raw, self.order, self.meeting, self.thinking, self._meetings = "", "", None, False, None
         self.meeting_files = ThreadPoolExecutor(1, "meeting files")
@@ -416,10 +438,20 @@ class Controller(QObject):
             self.changed.emit()
         elif action in ("cancel", "tap") and self.session:
             self.session.update(cancelled=True, tap=action == "tap")
-            self._end()
+            s = self._end()
             self.set("idle")
+            if s and s.get("live"):
+                threading.Thread(target=self._take_back, args=(s["live"],), daemon=True, name="take back").start()
             if action == "tap":
                 self.show(empty_reason((), short=True), 5)
+
+    def _take_back(self, live):
+        try:
+            with live.lock:
+                if live.started and not live.show(""):
+                    self.said.emit("You clicked or typed meanwhile")
+        finally:
+            live.done.set()
 
     def hot(self, action):
         return win.shortcut(self.store, action)
@@ -622,6 +654,7 @@ class Controller(QObject):
         editing, self.editing = self.editing, None
         if self.session:
             return
+        self.live_text = ""
         self.levels = [0.0] * 14
         s = self.session = {"recorder": None, "mode": self.store["mode"], "language": None, "texts": [], "chunks": [], "used_modes": [],
                             "cancelled": False, "started": time.time(), "mic_started": time.monotonic(), "edit": editing, "chosen_mic": self.store["mic"]}
@@ -641,7 +674,74 @@ class Controller(QObject):
         except Exception as e:
             log(e)
         self.worker.submit(self.engine.prepare, self.store["mode"], bool(editing) or self.store["grammar"] or self._guessing_names())  # loads while you are still talking
+        if self.store["live"] and not editing and not self.meeting_starting and not (self.meeting and self.meeting.state == "listening"):
+            try:
+                self._start_live(s)
+            except Exception as e:
+                log(e)
         self.ticker.start()
+
+    def _start_live(self, s):
+        """Words appear at the caret while the user speaks hands-free, and in the pill while the key is held (see win.type_live)."""
+        window, program, problem = win.target()
+        s["live_pill"] = bool(problem or not window or program in win.TERMINALS or program in win.EDITORS)
+        ticket = s.get("context") or self.context.look(False)
+        key, before = self.keys.vk, self.live_before
+        around = lambda: self.context.around(ticket, window)
+        send = lambda text, n: win.type_live(text, n, window)
+        live = s["live"] = self.live_before = Live(window, lambda: win.front()[0], lambda: self.keys.typed_since,
+                                win.clicked, around, send, lambda v: setattr(self.keys, "typed_since", v), log)
+        s["live_audio"] = threading.Lock()
+        s["live_program"] = program
+        threading.Thread(target=self._live, args=(s, live, key, before), daemon=True, name="live").start()
+        self.keys.live = True
+
+    def _live(self, s, live, key, before):
+        seen, began = None, time.monotonic()
+        try:
+            while not live.stop.wait(0.35):
+                if not live.safe():
+                    return
+                with s["live_audio"]:
+                    r, piece, mode = s["recorder"], len(live.pieces), s["mode"]
+                    wav = r.peek() if r else ()
+                stamp = (piece, mode, len(wav))
+                got = None
+                if len(wav) >= RATE and stamp != seen and not live.stop.is_set():
+                    if seen and seen[:2] != stamp[:2]:
+                        live.previous, live.languages = [], []
+                    seen = stamp
+                    if not self.engine.silent(wav) and not live.stop.is_set():
+                        got = self.engine.quick(wav, live.mode(mode))
+                with live.lock:
+                    if live.stop.is_set() or not live.safe():
+                        return
+                    with s["live_audio"]:
+                        if got is not None and piece == len(live.pieces) and mode == s["mode"]:
+                            if len(wav) >= 2.5 * RATE:  # less says little about the language
+                                live.languages.append(got[1])
+                            live.hear(got[0])
+                        d = self.store.data
+                        target = live.target(s["texts"][:], d)
+                    held = win.held_modifiers()
+                    waiting = before and not before.done.is_set() and time.monotonic() - began < 30  # the last text isn't finished yet
+                    if not live.started and (s["live_pill"] or waiting or key in held):
+                        if self.live_text != target:
+                            self.live_text = target
+                            self.changed.emit()
+                        continue
+                    if held or not target and not live.started:
+                        continue
+                    self.live_text = ""
+                    if not live.started:
+                        if win.target() != (live.window, s["live_program"], None):
+                            return
+                        s["live_edges"] = live.around()
+                        s["live_spaced"] = live.window == self.last_window and not self.keys.typed_since and self.last_text[-1:] != "\n"
+                    if not live.stop.is_set():
+                        live.show(_typing(target, s["live_spaced"], s["live_edges"], d)[0], preview=True)
+        except Exception as e:
+            log(e)
 
     def _tick(self):
         s = self.session
@@ -660,7 +760,14 @@ class Controller(QObject):
         if r and self.engine.remote and s["mode"] == "auto" and not s.get("asked") and len(r.parts) >= 60:  # 3 s
             s["asked"] = True
             self.worker.submit(self._language, s, r.peek())
-        piece = r.take() if r else None
+        live = s.get("live")
+        if r and live:
+            with s["live_audio"]:
+                piece = r.take()
+                if piece is not None:
+                    live.cut()
+        else:
+            piece = r.take() if r else None
         if piece is not None:
             s["asked"] = False
             s["chunks"].append(piece)
@@ -696,6 +803,9 @@ class Controller(QObject):
 
     def _end(self):
         s, self.session = self.session, None
+        if s.get("live"):
+            s["live"].stop.set()
+            self.keys.live, self.live_text = False, ""
         self.ticker.stop()
         try:
             self.quiet.back()
@@ -709,6 +819,9 @@ class Controller(QObject):
         if not s or s.get("ending"):
             return
         s["ending"], s["seconds"] = True, time.time() - s["started"]
+        if s.get("live"):
+            s["live"].stop.set()
+            s["live"].safe()  # while the mouse is still where it was clicked: the pill, or elsewhere
         self.set("working", s.get("mic_problem", ""))
         self._sound("end")
         QTimer.singleShot(200, lambda: self._finish(s))  # people let go of the key on the last syllable
@@ -736,11 +849,19 @@ class Controller(QObject):
                 log(e)
         if not s["cancelled"]:
             self.worker.submit(self._last, s, audio)
+            if s.get("live"):
+                self.worker.submit(s["live"].done.set)
 
     def _last(self, s, audio):
         try:
             if s.get("cancelled"):
                 return
+            live = s.get("live")
+            if live:
+                live.stop.set()
+                with live.lock:
+                    if not live.started:
+                        live = None
             self._piece(s, audio)
             mode = s.get("mode")
             if any(used != mode for used in s.get("used_modes", ())):
@@ -763,6 +884,8 @@ class Controller(QObject):
                 nonword = self.context.nonword if getattr(self, "context", None) else None
                 text, guesses = guess_names(text, d, getattr(self.engine, "editor", None), nonword, log)
             text, enter = enter_said(text) if d["say_enter"] else (text, False)
+            if live and s.get("short"):
+                text, enter = "", False
             if d["grammar"] and self.engine.editor and self.engine.where == "server" and len(text.split()) >= 8 and "\n" not in text \
                     and not re.search(r"[\u0900-\u097F]", "".join(s["texts"])):  # English only: the model spoils mixed text
                 text = self.engine.editor.clean(text)
@@ -772,6 +895,9 @@ class Controller(QObject):
                 kind, style = profile.get("style", ("other", ""))
             else:
                 window, program, problem = win.target() if text else (None, "", None)
+                if live:
+                    problem = problem if window == live.window else None
+                    window, program = live.window, s["live_program"]
                 kind, style = self.style(window, program) if text else ("other", "")
                 if text and "profile" in s:
                     s["profile"].update(program=program, style=(kind, style))
@@ -796,38 +922,42 @@ class Controller(QObject):
                 text = for_chat(text, style) if text else ""
                 return self.retried.emit(text, raw, "" if text else empty_reason(s["audio"], s["short"]))
             self.raw = raw
+            typed, fitted = "", False
             if text:
                 self.store.count(text, s.get("seconds", 0))
                 text = for_chat(text, style)
-                if window == self.last_window and not self.keys.typed_since and text[0] not in ",.?!\n" and self.last_text[-1:] != "\n":
-                    typed = " " + text  # two dictations in a row don't stick together
-                else:
-                    typed = text
-                fitted = False
-                if not problem and window and program not in win.TERMINALS and d.get("fit") and ticket:
+                edges = s["live_edges"] if live else None
+                spaced = s["live_spaced"] if live else window == self.last_window and not self.keys.typed_since and self.last_text[-1:] != "\n"
+                if not live and not problem and window and program not in win.TERMINALS and d.get("fit") and ticket:
                     try:
                         edges = self.context.around(ticket, window)
-                        if edges is not None and None not in edges[:2]:
-                            before, after, names = edges
-                            keep = set(names if d["screen_names"] else ())
-                            keep.update(name.split()[0] for name in (*d["dictionary"], d["my_name"], *(b for _, b in d["corrections"])) if name.strip())
-                            typed = fit(text, before, after, keep)
-                            fitted = True
                     except Exception as e:
                         log(e)
-                if not problem:
-                    options = {"window": window} if fitted else {}
-                    if not win.type_text(typed, program, **options):
-                        problem = "failed"
-                if not problem:
-                    self.last_window, self.last_text, self.keys.typed_since = window, text, False
-                    if (d["learn"] or guesses) and program not in win.TERMINALS and not enter:
-                        self.learner.watch(typed.strip() if fitted else text, guesses)
+                typed, fitted = _typing(text, spaced, edges, d)
+            if live:
+                if problem:
+                    live.broken = True
+                problem = None if live.show(typed) else "moved"
+            elif text and not problem:
+                options = {"window": window} if fitted else {}
+                if not win.type_text(typed, program, **options):
+                    problem = "failed"
+            if text and not problem and not (live and live.broken):
+                self.last_window, self.last_text = window, text
+                if not live:
+                    self.keys.typed_since = False
+                if (d["learn"] or guesses) and program not in win.TERMINALS and not enter:
+                    self.learner.watch(typed.strip() if fitted else text, guesses)
             if enter and not problem:
-                if not text:
+                if live:
+                    if not live.broken and win.press_enter(window, guard=lambda: live.safe(live.shown[-100:])):
+                        self.last_window = None
+                    if not text:
+                        problem = "entered"
+                elif not text:
                     window, program, problem = win.target()
                     problem = problem or "entered"
-                if problem in (None, "entered") and program not in win.TERMINALS:  # there it would run a command
+                if not live and problem in (None, "entered") and program not in win.TERMINALS:  # there it would run a command
                     win.press_enter(window)
                     self.last_window = None  # what comes next starts a new text
             if not text and not problem:
@@ -1203,6 +1333,12 @@ class Controller(QObject):
             pass
         elif problem == "unwritten":
             self.show("Couldn't write it. Your server may not be reachable; try again", 6)
+        elif problem == "moved":
+            if text:
+                self.store.remember(text, self.raw)
+                QGuiApplication.clipboard().setText(text)
+            self.raw = ""
+            self.show(MOVED if text else "You clicked or typed meanwhile", 8)
         elif not text:
             self.raw = ""
             self.show({"password": "Lekhani doesn't type into password fields", "admin": "That app runs as administrator", "nowhere": "No text field"}.get(problem, problem or "Didn't hear anything"), 5)
@@ -1273,6 +1409,8 @@ class Pill(QWidget):
             return QFontMetrics(self.font_).horizontalAdvance(note) + 36.0, 38.0
         if p == "idle":
             return (60.0, 24.0) if self.hover else (42.0, 9.0)
+        if self.c.live_text and p == "recording":
+            return min(440.0, QFontMetrics(self.font_).horizontalAdvance(self.c.live_text) + 36.0), 38.0
         return (190.0 if p == "free" else 124.0), 38.0
 
     def refresh(self):
@@ -1340,6 +1478,9 @@ class Pill(QWidget):
         if note:
             p.setPen(Qt.white); p.setFont(self.font_)
             p.drawText(box, Qt.AlignCenter, note)
+        elif phase == "recording" and self.c.live_text:
+            p.setPen(Qt.white); p.setFont(self.font_)
+            p.drawText(box, Qt.AlignCenter, QFontMetrics(self.font_).elidedText(self.c.live_text, Qt.ElideLeft, int(sw) - 28))
         elif phase == "idle" and self.hover:
             p.drawEllipse(mid, 4, 4)
         elif phase in ("recording", "free"):

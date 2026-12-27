@@ -23,7 +23,8 @@ Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed
 - With Google Drive connected, everything you dictate also goes there, one document per day, and the Notes page as another. Switch it off on the Meetings page.
 - **Snippets:** say a short phrase, a whole text is typed. **Rewrite:** select text and press Ctrl+Shift+Alt+1 to 4.
 - **Learns from you:** fix a wrong word in the text after dictating (or press Correct on Home) and it is written right from then on. Real words such as "cloud" are only suggested, under Dictionary. It reads the text box it typed into for up to 90 seconds, on this PC only, never password boxes.
-- **Say "press enter"** at the end and Lekhani presses Enter after typing (off until you switch it on in Settings; never in a terminal).
+- **Live words:** double-tap the key and speak: words appear at the cursor as you talk, then the final transcript corrects them. While you hold the key they show in the pill, because Windows loses letters typed with Ctrl down. Click or type elsewhere and Lekhani stops, so it never deletes your own text.
+- **Say "press enter"** at the end and Lekhani presses Enter after typing. On by default, with a switch in Settings. Never in a terminal.
 - **Meetings** can go into folders and be searched, and summaries can be written in English, Marathi or Hindi (Meetings page > Options).
 - **Ask all your meetings:** searches saved meetings or the selected folder, answers with meeting links, and shows the passages if your server is unavailable.
 - **What did I miss?:** catch up on the last 5 minutes, 15 minutes, or the whole meeting while notes are still being taken.

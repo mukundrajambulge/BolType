@@ -96,6 +96,7 @@ user32.GetRawInputData.argtypes = [w.HANDLE, w.UINT, w.LPVOID, ctypes.POINTER(w.
 user32.DefWindowProcW.argtypes, user32.DefWindowProcW.restype = [w.HWND, w.UINT, w.WPARAM, w.LPARAM], ctypes.c_ssize_t
 user32.RegisterHotKey.argtypes = [w.HWND, ctypes.c_int, w.UINT, w.UINT]
 user32.UnregisterHotKey.argtypes = [w.HWND, ctypes.c_int]
+user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [w.POINT], w.HWND
 user32.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 user32.GetWindowTextW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
 user32.SendInput.argtypes, user32.SendInput.restype = [w.UINT, ctypes.POINTER(INPUT), ctypes.c_int], w.UINT
@@ -122,6 +123,7 @@ class KeyListener:
         self.vk, self.on_action, self.machine, self.lock = vk, on_action, KeyMachine(), threading.RLock()
         self.shortcuts, self.hwnd, self.taken = dict(shortcuts or {}), None, {}
         self.typed_since = True  # another key was pressed since the last dictation
+        self.live = False
         self.ready = self.again = False
         self.rewrites, self.write, self.meeting = [], False, False
         self.language_key, self.language_down, self.mods, self.stop_on_release = None, None, set(), False
@@ -210,9 +212,9 @@ class KeyListener:
             else:
                 if down and not bit:
                     self.stop_on_release = False
-                if down and vk not in MODIFIERS:
-                    self.typed_since = True
                 actions = [] if bit or altgr and vk != KeyMachine.ESC else self.machine.key(vk, down)
+                if down and vk not in MODIFIERS and not (vk == KeyMachine.ESC and actions == ["cancel"] and getattr(self, "live", False)):
+                    self.typed_since = True
         for a in actions:
             self.on_action(a)
 
@@ -351,12 +353,35 @@ def copy_selection():
     return False
 
 
+def clicked():
+    """Was a mouse button pressed since the last call? Not on Lekhani's own pill or window: that leaves the caret alone."""
+    if not any([user32.GetAsyncKeyState(vk) & 0x8001 for vk in (1, 2, 4)]):
+        return False
+    at, pid = w.POINT(), w.DWORD()
+    user32.GetCursorPos(ctypes.byref(at))
+    user32.GetWindowThreadProcessId(user32.WindowFromPoint(at), ctypes.byref(pid))
+    return pid.value != os.getpid()
+
+
+def held_modifiers():
+    return [vk for vk in MODIFIERS if user32.GetAsyncKeyState(vk) & 0x8000]
+
+
 def type_text(text, program="", window=None):
     """Types the characters themselves, so any script works with any keyboard layout and the clipboard is left alone."""
     if program in TERMINALS:
         text = " ".join(text.split())  # a line break could run a command
     if not hands_off() or window is not None and user32.GetForegroundWindow() != window:
         return False
+    events = _letters(text)
+    for i in range(0, len(events), 20):
+        if not _send([e for group in events[i:i + 20] for e in group]):
+            return False
+        time.sleep(0.008)  # slow apps lose letters otherwise
+    return True
+
+
+def _letters(text):
     events = []
     for ch in text:
         if ch == "\n":  # Shift+Enter: a new line in chats too, instead of sending the message
@@ -364,18 +389,30 @@ def type_text(text, program="", window=None):
             continue
         units = ch.encode("utf-16-le")
         events.append([_key(0, int.from_bytes(units[i:i + 2], "little"), 4 | up) for up in (0, 2) for i in range(0, len(units), 2)])
-    for i in range(0, len(events), 20):
-        batch = [e for group in events[i:i + 20] for e in group]
-        if user32.SendInput(len(batch), (INPUT * len(batch))(*batch), ctypes.sizeof(INPUT)) != len(batch):
-            return False
-        time.sleep(0.008)  # slow apps lose letters otherwise
+    return events
+
+
+def _send(events):
+    return user32.SendInput(len(events), (INPUT * len(events))(*events), ctypes.sizeof(INPUT)) == len(events)
+
+
+def type_live(text, backspaces, window):
+    """A few letters or backspaces. None: not now, because Ctrl, Alt, Shift or Win is held. Letters get lost then and Backspace deletes
+    whole words; letting the key go for the user doesn't help, as the keyboard presses it again 30 times a second."""
+    if held_modifiers():
+        return None
+    if user32.GetForegroundWindow() != window or not _send([e for g in [[_key(8), _key(8, 0, 2)]] * backspaces + _letters(text) for e in g]):
+        return False
+    time.sleep(0.008)
     return True
 
 
-def press_enter(window):
+def press_enter(window, guard=None):
     """Only if the window the text went to is still in front."""
     time.sleep(0.15)  # the app takes in the last letters first
     if user32.GetForegroundWindow() != window or not hands_off():
+        return False
+    if guard is not None and (not guard() or held_modifiers()):
         return False
     return user32.SendInput(2, (INPUT * 2)(_key(0x0D), _key(0x0D, 0, 2)), ctypes.sizeof(INPUT)) == 2
 
@@ -534,7 +571,7 @@ def migrate_shortcut(shell_folder):
         raise FileExistsError("The Lekhani shortcut points to a different program")
 
 
-VERSION = "35"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "36"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]

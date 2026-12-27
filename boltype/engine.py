@@ -140,12 +140,19 @@ class Engine:
         if editor and not remote.failed > since:
             editor.warm()
 
-    def _here(self, wav, mode, beams=5):
-        want = "en" if mode == "en" else None
-        with self.lock:
+    def _here(self, wav, mode, beams=5, wait=True):
+        if not self.lock.acquire(blocking=wait):
+            return None
+        try:
+            want = "en" if mode == "en" else None
             got = list(self.pool.map(lambda c: decode(self._model(c), wav, want, beams), self.needed(mode)))
             self.used = time.time()
+        finally:
+            self.lock.release()
         return max(got, key=lambda g: g[2])[:2]
+
+    def quick(self, wav, mode):
+        return self._here(boost(np.asarray(wav, np.float32)), mode, 1, wait=False)
 
     def language(self, wav, mode="auto"):
         """hi, mr or en. The big model has to be told; the small ones are good at hearing it, from a few seconds."""

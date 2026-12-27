@@ -1056,6 +1056,7 @@ class Settings(Page):
         c.changed.connect(self.microphones)
         self.microphones()
         self.box.addWidget(card(label("Speaking", "head"), label("Pick your language instead of Auto for faster results and fewer mix-ups between Hindi and Marathi.", "hint"), form, self.meter, self.heard,
+                                self.check("live", "Show words while I speak (double tap: at the cursor, hold: in the pill)"),
                                 self.check("say_enter", "Say \"press enter\" at the end to press Enter (sends chat messages)"),
                                 self.check("quiet", "Mute other sound while I dictate")))
         self.place = label("", "hint")

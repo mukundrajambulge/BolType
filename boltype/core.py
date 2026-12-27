@@ -897,8 +897,9 @@ def spoken_marks(text):
     return re.sub(r" *\n *", lambda m: m[0].strip(" "), text).strip(" ")
 
 
-_ENTER = r"(?:enter|एंटर|इंटर|एन्टर|एण्टर)"
-_SEND = re.compile(rf"(?:^|[\s,.;।]+)(?:(?:press|hit|प्रेस|हिट)\s+(?:the\s+)?{_ENTER}(?:\s+(?:key|करो|कर|करा))?|{_ENTER}\s+(?:press|प्रेस|दबाओ|दबाएं|दबा दो|दाबा|दाब)(?:\s+(?:करो|कर|करा))?)[\s.!।]*$", re.I)
+_ENTER = r"(?:enter|inter|entre|एंटर|इंटर|एन्टर|एण्टर|एंतर|इंतर|अंटर|ॲंटर|अँटर)"
+_COMMAND = rf"(?:(?:press|hit|प्रेस|हिट)\s+(?:the\s+)?{_ENTER}(?:\s+(?:key|करो|कर|करा))?|{_ENTER}\s+(?:press|प्रेस|दबाओ|दबाएं|दबा दो|दाबा|दाब)(?:\s+(?:करो|कर|करा))?)"
+_SEND = re.compile(rf"(?:^|[\s,.;।]+){_COMMAND}(?:[\s,.!;।]+{_COMMAND})?[\s.!।]*$", re.I)
 
 
 def enter_said(text):

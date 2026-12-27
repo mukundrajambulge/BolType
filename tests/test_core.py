@@ -12,6 +12,234 @@ def fake_windows_storage(name, raw):
         raise OSError("Invalid test data") from e
 
 
+class LiveTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock
+        from boltype.live import Live
+        self.screen, self.sent = "User: ", []
+        self.front = Mock(return_value=7)
+        self.typed = Mock(return_value=False)
+        self.clicked = Mock(return_value=False)
+        self.around = Mock(side_effect=lambda: (self.screen, "", []))
+        self.reset = Mock(side_effect=lambda v: setattr(self.typed, "return_value", v))
+        self.live = Live(7, self.front, self.typed, self.clicked, self.around, self.send, self.reset, Mock())
+
+    def send(self, text, n):
+        self.sent.append((text, n))
+        self.screen = self.screen[:len(self.screen) - n] + text
+        return True
+
+    def test_rewrite(self):
+        for target in ("say किरण 😀\n", "say किरण", "say किसन", ""):
+            self.assertTrue(self.live.show(target))
+            self.assertEqual(self.screen, "User: " + target)
+        self.assertTrue(all(len(text) <= 5 and n <= 5 and not (text and n) for text, n in self.sent))
+        self.assertEqual(sum(n for _, n in self.sent), 3 + 4 + 8)  # "किरण" goes as a whole word
+        self.reset.assert_called_once_with(False)
+
+    def test_agreement_and_handover(self):
+        from boltype.app import DEFAULTS
+        for raw, words in (("hello there now", []), ("Hello, there NOW friend", ["Hello,", "there"]),
+                           ("hello again", ["Hello,", "there"]), ("hello there now press", ["Hello,", "there"])):
+            self.live.hear(raw)
+            self.assertEqual(self.live.current, words)
+        before = self.live.target([], DEFAULTS)
+        self.assertEqual(before, "Hello, there")
+        self.live.cut()
+        self.assertEqual(self.live.target([], DEFAULTS), before)
+        self.live.hear("my friend press enter")
+        self.live.hear("my friend press enter now")
+        self.assertEqual(self.live.target([], DEFAULTS), "Hello, there My friend")
+        self.assertEqual(self.live.target(["hi there"], DEFAULTS), "Hi there My friend")
+        self.assertEqual(self.live.target(["hi there प्रेस"], DEFAULTS), "Hi there My friend")
+
+    def test_goes_on_after_words_it_now_hears_differently(self):
+        for raw in ("polix chief said that x", "polix chief said that we x", "the police chief said that we go home x", "the police chief said that we go home now x"):
+            self.live.hear(raw)
+        self.assertEqual(self.live.current, "polix chief said that we go home".split())
+        self.live.hear("the the police chief said that we go home now okay x")
+        self.assertEqual(self.live.current, "polix chief said that we go home now".split())
+
+    def test_one_model_once_the_language_is_clear(self):
+        for heard, mode in ((None, "auto"), ("hi", "auto"), ("mr", "auto"), ("mr", "mr"), ("en", "auto"), ("en", "hi")):
+            self.live.languages += [heard] if heard else []
+            self.assertEqual(self.live.mode("auto"), mode)
+        self.assertEqual(self.live.mode("mr"), "mr")
+        self.live.cut()
+        self.assertEqual(self.live.mode("auto"), "auto")
+
+    def test_changed_window(self):
+        self.assertTrue(self.live.show("hello"))
+        self.front.return_value = 8
+        self.blocked()
+        self.front.return_value = 7
+        self.blocked()
+
+    def test_typed(self):
+        self.typed.return_value = True
+        self.assertTrue(self.live.show("hello"))
+        self.typed.return_value = True
+        self.blocked()
+
+    def test_clicked_even_with_no_change(self):
+        self.clicked.assert_called_once_with()
+        self.assertTrue(self.live.show("hello"))
+        self.clicked.return_value = True
+        self.assertTrue(self.live.show("hello"))
+        self.clicked.return_value = False
+        self.blocked()
+
+    def test_changed_caret_text(self):
+        self.assertTrue(self.live.show("hello"))
+        self.screen = "User: their own text"
+        self.blocked()
+
+    def blocked(self):
+        before, sent = self.screen, self.sent[:]
+        self.assertFalse(self.live.show(""))
+        self.assertFalse(self.live.show("hello again"))
+        self.assertTrue(self.live.broken)
+        self.assertEqual((self.screen, self.sent), (before, sent))
+
+    def test_normalized_or_unreadable_caret(self):
+        for edges in (("User: a\xa0b\r\n", "", []), None, (None, "", [])):
+            self.assertTrue(self.live.show("a b\n"))
+            self.around.side_effect = None
+            self.around.return_value = edges
+            self.assertTrue(self.live.show(""))
+            self.assertEqual(self.screen, "User: ")
+
+    def test_interaction_during_context_read(self):
+        self.assertTrue(self.live.show("hello"))
+
+        def around():
+            self.clicked.return_value = True
+            return self.screen, "", []
+
+        self.around.side_effect = around
+        self.blocked()
+
+    def test_nothing_is_sent_while_a_modifier_is_held(self):
+        from unittest.mock import patch
+        from boltype import win
+        with patch.object(win.user32, "GetForegroundWindow", return_value=7), patch.object(win.user32, "SendInput", side_effect=lambda n, *_: n) as send:
+            with patch.object(win.user32, "GetAsyncKeyState", side_effect=lambda vk: 0x8000 if vk == 0xA3 else 0):
+                self.assertIsNone(win.type_live("abc", 0, 7))
+                self.assertIsNone(win.type_live("", 3, 7))
+            send.assert_not_called()
+            with patch.object(win.user32, "GetAsyncKeyState", return_value=0):
+                self.assertFalse(win.type_live("abc", 0, 8))
+                send.assert_not_called()
+                self.assertTrue(win.type_live("", 3, 7))
+                self.assertEqual([(e.u.ki.wVk, e.u.ki.dwFlags) for e in send.call_args[0][1]], [(8, 0), (8, 2)] * 3)
+
+    def test_held_key_delays_only_the_final_text(self):
+        self.live.show("hello")
+        real, answers = self.live.send, [None, None]
+        self.live.send = lambda text, n: answers.pop() if answers else real(text, n)
+        self.assertFalse(self.live.show("hello there", preview=True))
+        self.assertTrue(self.live.show("hi"))
+        self.assertEqual((self.screen, self.live.broken), ("User: hi", False))
+
+    def test_first_words_refused_leave_no_trace(self):
+        self.typed.return_value = True
+        self.live.send = lambda text, n: None
+        self.assertFalse(self.live.show("hello", preview=True))
+        self.assertTrue(self.typed())
+        self.assertFalse(self.live.started)
+
+    def test_slow_app_is_not_a_moved_caret(self):
+        self.live.show("hello")
+        reads = ["User: hel", "User: hello"]
+        self.around.side_effect = lambda: (reads.pop(0) if reads else self.screen, "", [])
+        self.assertTrue(self.live.show("help"))
+        self.assertEqual(self.screen, "User: help")
+
+    def test_app_that_deletes_whole_syllables_is_noticed_early(self):
+        self.live.show("hello there my friend")
+        send = self.live.send
+        self.live.send = lambda text, n: send(text, n * 2)
+        self.assertFalse(self.live.show(""))
+        self.assertEqual(self.screen, "User: hello there")
+        self.assertTrue(self.live.broken)
+
+    def test_preview_has_no_emoji(self):
+        from boltype.app import DEFAULTS
+        from boltype.live import provisional
+        self.assertEqual(provisional("hello smile", dict(DEFAULTS, corrections=[["smile", "👍🏽 ok"]])), "Hello  ok")
+
+    def test_mouse_state_polls_all_buttons(self):
+        from unittest.mock import call, patch
+        from boltype import win
+        for owner, moved in ((1, True), (os.getpid(), False)):  # a click on the pill leaves the caret alone
+            def process(hwnd, pid):
+                pid._obj.value = owner
+            with patch.object(win.user32, "GetAsyncKeyState", side_effect=[1, 0x8000, 0]) as state, patch.object(win.user32, "GetWindowThreadProcessId", side_effect=process):
+                self.assertEqual(win.clicked(), moved)
+                self.assertEqual(state.call_args_list, [call(1), call(2), call(4)])
+
+    def test_settings_migration(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from boltype.app import Store
+        with TemporaryDirectory(dir=".") as folder:
+            path = Path(folder) / "settings.json"
+            self.assertTrue(Store(folder)["say_enter"])
+            path.write_text('{"say_enter": false}', encoding="utf-8")
+            store = Store(folder)
+            self.assertTrue(store["live"])
+            self.assertTrue(store["say_enter"])
+            self.assertTrue(Store(folder)["say_enter"])
+            store["say_enter"] = False
+            store["live"] = False
+            store = Store(folder)
+            self.assertFalse(store["live"])
+            self.assertFalse(store["say_enter"])
+
+    def test_controller_final_uses_original_edges(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from boltype import app
+        d = dict(app.DEFAULTS, screen_names=False, paragraphs=False, grammar=False)
+        c = SimpleNamespace(store=Mock(data=d), keys=Mock(), learner=Mock(), style=Mock(return_value=("other", "")),
+                            _piece=Mock(), last_window=None, finished=Mock(), context=Mock())
+        self.screen = "User:"
+        self.live.show(" hello there")
+        s = {"live": self.live, "live_program": "notepad.exe", "live_edges": ("User:", "", []),
+             "live_spaced": False, "context": object(), "edit": None, "texts": ["hello world press inter"]}
+        with patch.object(app.win, "target", return_value=(7, "notepad.exe", None)), \
+                patch.object(app.win, "type_text") as normal, patch.object(app, "log") as log, \
+                patch.object(app.win, "press_enter", side_effect=lambda window, guard: guard()) as enter:
+            app.Controller._last(c, s, np.zeros(0, np.float32))
+        c.context.around.assert_not_called()
+        normal.assert_not_called()
+        log.assert_not_called()
+        enter.assert_called_once()
+        self.assertEqual(self.screen, "User: Hello world")
+        c.finished.emit.assert_called_once_with(None, "Hello world", "")
+
+    def test_controller_moved_preserves_final_text(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from boltype import app
+        d = dict(app.DEFAULTS, screen_names=False, paragraphs=False, grammar=False)
+        c = SimpleNamespace(store=Mock(data=d), keys=Mock(), learner=Mock(), style=Mock(return_value=("other", "")),
+                            _piece=Mock(), last_window=None, finished=Mock())
+        self.live.show("hello")
+        self.clicked.return_value = True
+        s = {"live": self.live, "live_program": "notepad.exe", "live_edges": None,
+             "live_spaced": False, "edit": None, "texts": ["hi press enter"]}
+        with patch.object(app.win, "target", return_value=(7, "notepad.exe", None)), \
+                patch.object(app.win, "type_text") as normal, patch.object(app.win, "press_enter") as enter, \
+                patch.object(app, "log") as log:
+            app.Controller._last(c, s, np.zeros(0, np.float32))
+        normal.assert_not_called()
+        log.assert_not_called()
+        enter.assert_not_called()
+        c.finished.emit.assert_called_once_with(None, "Hi", "moved")
+        self.assertEqual(self.screen, "User: hello")
+
+
 @unittest.skipUnless(sys.platform == "win32", "Windows integration")
 class WindowsRenameTests(unittest.TestCase):
     def setUp(self):
@@ -665,6 +893,13 @@ class Text(unittest.TestCase):
         for a, b in {"I'm coming, press enter": "I'm coming", "Send it. Press Enter.": "Send it", "मी येतो press enter": "मी येतो", "मी येतो एंटर दाबा": "मी येतो", "मैं आ रहा हूँ एंटर दबाओ।": "मैं आ रहा हूँ", "press enter": ""}.items():
             self.assertEqual(enter_said(a), (b, True))
         for a in ("press enter to start", "the enterprise", "please enter", "compress enter", "you press entering"):
+            self.assertEqual(enter_said(a), (a, False))
+        for word in ("inter", "entre", "एंतर", "इंतर", "अंटर", "ॲंटर", "अँटर"):
+            self.assertEqual(enter_said(f"Ready hit {word}"), ("Ready", True))
+            self.assertEqual(enter_said(f"Ready {word} दाब"), ("Ready", True))
+            self.assertEqual(enter_said(word), (word, False))
+        self.assertEqual(enter_said("Ready, press enter. Press enter!"), ("Ready", True))
+        for a in ("hello present her", "press the center", "enter", "he told me to press enter and wait"):
             self.assertEqual(enter_said(a), (a, False))
     def test_shortcuts(self):
         from boltype.win import parse_shortcut
