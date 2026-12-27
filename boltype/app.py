@@ -81,6 +81,8 @@ class Store:
             self.data[name] = self.data[name] + [x for x in new.get(name, []) if x not in self.data[name]]
         if new.get("learn_voice"):  # the user agreed elsewhere
             self.data["learn_voice"] = True
+        if new.get("theme") in ("light", "dark"):
+            self.data["theme"] = new["theme"]
         if new:
             self["dictionary"] = self.data["dictionary"]  # saves everything
             os.remove(os.path.join(self.folder, "add.json"))
