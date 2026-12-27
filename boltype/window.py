@@ -7,24 +7,29 @@ import os
 import time
 
 from PySide6.QtCore import QEasingCurve, QPoint, QRect, QRectF, QSize, Qt, QSignalBlocker, QTimer, QUrl, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QKeySequence, QPainter
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QKeySequence, QLinearGradient, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QInputDialog, QKeySequenceEdit, QLabel, QLayout, QLineEdit, QListWidget, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from . import drive, meeting, win
 from .core import levels
 
-LIGHT = dict(ink="#1c1c1e", soft="#48484a", base="#f2f2f4", tint="rgba(255, 255, 255, 150)",
-             card="rgba(255, 255, 255, 185)", hero="rgba(255, 255, 255, 200)", side="rgba(255, 255, 255, 130)",
-             edge="rgba(255, 255, 255, 230)", rim="rgba(28, 28, 30, 26)", line="rgba(28, 28, 30, 36)",
-             field="#fcfcfd", quiet="#ededf0", hover="#e6e6e9", selected="#dcdce0", accent="#0a6cff",
-             link="#00439e", fill="#0055cf", pressed="#0046ad", ring="#00439e",
-             muted="#48484a", track="#69696d", thumb="#ffffff")
-DARK = dict(ink="#f5f5f7", soft="#bdbdc2", base="#000000", tint="rgba(0, 0, 0, 220)",
-            card="rgba(43, 43, 45, 130)", hero="rgba(43, 43, 45, 130)", side="rgba(35, 35, 37, 145)",
-            edge="rgba(255, 255, 255, 70)", rim="rgba(255, 255, 255, 29)", line="rgba(255, 255, 255, 42)",
+TINT_STOPS = ((0, "tint"), (.52, "tint_mid"), (1, "tint_end"))
+ICON_COLOURS = ("#0063d6", "#197644", "#bd4d00", "#7943ba", "#bc326e", "#087987", "#4b4bb8", "#a86500", "#626875")
+
+LIGHT = dict(ink="#1c1c1e", soft="#404044", base="#f2f2f4", tint="rgba(232, 246, 255, 116)",
+             tint_mid="rgba(244, 236, 255, 116)", tint_end="rgba(255, 239, 229, 116)",
+             card="rgba(255, 255, 255, 168)", hero="rgba(218, 238, 255, 202)", side="rgba(255, 255, 255, 116)",
+             edge="#ffffff", rim="rgba(28, 28, 30, 26)", line="rgba(28, 28, 30, 36)",
+             field="#fcfcfd", quiet="#ededf0", hover="#e6e6e9", selected="#cfe3ff", accent="#0a6cff",
+             link="#003b8c", fill="#0055cf", pressed="#0046ad", ring="#00439e",
+             muted="#404044", track="#69696d", thumb="#ffffff")
+DARK = dict(ink="#f5f5f7", soft="#bdbdc2", base="#000000", tint="rgba(10, 19, 35, 201)",
+            tint_mid="rgba(24, 17, 38, 201)", tint_end="rgba(34, 22, 26, 201)",
+            card="rgba(43, 43, 45, 120)", hero="rgba(31, 51, 75, 150)", side="rgba(35, 35, 37, 128)",
+            edge="rgba(255, 255, 255, 100)", rim="rgba(255, 255, 255, 29)", line="rgba(255, 255, 255, 42)",
             field="#202022", quiet="#29292c", hover="#343437", selected="#3c3c40", accent="#0a6cff",
-            link="#85b5ff", fill="#0055cf", pressed="#0046ad", ring="#a5c8ff",
+            link="#a1c4ff", fill="#0055cf", pressed="#0046ad", ring="#a5c8ff",
             muted="#bdbdc2", track="#858589", thumb="#ffffff")
 DEFAULT_THEME = "light"
 look = {"dark": False}
@@ -41,7 +46,7 @@ def tone(name):
     return QColor(value)
 
 
-def font(size=11, weight=QFont.Normal):
+def font(size=12, weight=QFont.Normal):
     f = QFont()
     f.setFamilies(["Segoe UI Variable", "Segoe UI", "Nirmala UI", "Segoe MDL2 Assets"])
     f.setPointSize(size); f.setWeight(weight)
@@ -56,7 +61,7 @@ STYLE = """
 QWidget {{ color: {ink}; }}
 QDialog {{ background: {base}; }}
 QWidget#side, QFrame#card, QFrame#hero {{
-    border: 1px solid {rim}; border-top-color: {edge}; border-radius: 12px; background: {card};
+    border: 1px solid {rim}; border-top-color: {edge}; border-radius: 22px; min-height: 44px; background: {card};
 }}
 QWidget#side {{ background: {side}; }}
 QFrame#hero {{ background: {hero}; }}
@@ -68,27 +73,27 @@ QLabel#number {{ font-size: 17pt; font-weight: 600; }}
 QFrame[separator="true"] {{ background: {line}; border: 0; }}
 QPushButton {{
     background: transparent; border: 2px solid transparent;
-    border-radius: 8px; padding: 5px 10px;
+    border-radius: 17px; min-height: 30px; padding: 0 10px;
 }}
 QPushButton:hover {{ background: {hover}; }}
 QPushButton:pressed {{ background: {selected}; }}
-QPushButton#main, QPushButton#stop {{ color: white; font-weight: 600; padding: 7px 16px; }}
+QPushButton#main, QPushButton#stop {{ color: white; font-weight: 600; padding: 0 16px; }}
 QPushButton#main, QPushButton#stop {{ background: {fill}; }}
 QPushButton#main:hover, QPushButton#main:pressed, QPushButton#stop:hover, QPushButton#stop:pressed {{ background: {pressed}; }}
-QPushButton#nav {{ background: transparent; text-align: left; padding: 4px 9px; }}
+QPushButton#nav {{ background: transparent; text-align: left; padding: 0 8px; }}
 QPushButton#nav:hover {{ background: {hover}; }}
 QPushButton#nav:checked {{ background: {selected}; color: {link}; font-weight: 600; }}
 QFrame#segments {{ border: 0; }}
 QPushButton#choice {{
-    background: transparent; padding: 7px 9px; text-align: left;
+    background: transparent; padding: 2px 9px; text-align: left;
 }}
 QPushButton#choice:hover {{ background: {hover}; }}
 QPushButton#choice:checked {{ background: {selected}; border-color: {line}; }}
-QPushButton#seg, QPushButton#chip {{ padding: 4px 8px; font-size: 10pt; }}
+QPushButton#seg, QPushButton#chip {{ padding: 0 8px; font-size: 11pt; }}
 QPushButton#chip {{ color: {soft}; background: {quiet}; }}
 QPushButton#chip:hover {{ background: {hover}; }}
 QPushButton#seg:checked {{ background: {selected}; border-color: {line}; font-weight: 600; }}
-QPushButton#small {{ padding: 3px 8px; font-size: 10pt; }}
+QPushButton#small {{ padding: 0 8px; font-size: 11pt; }}
 QPushButton[insights="true"] {{ color: {link}; text-align: left; padding-left: 3px; }}
 QPushButton:disabled {{ color: {muted}; background: {quiet}; border-color: {line}; }}
 QPushButton#main:disabled, QPushButton#stop:disabled {{ color: {muted}; background: {quiet}; border-color: {line}; }}
@@ -101,7 +106,7 @@ QLabel#key {{
 QProgressBar {{ background: {quiet}; border: 1px solid {line}; border-radius: 5px; min-height: 12px; max-height: 12px; }}
 QProgressBar::chunk {{ background: {accent}; border-radius: 4px; }}
 QComboBox, QPlainTextEdit, QLineEdit, QListWidget {{
-    background: {field}; border: 1px solid {line}; border-radius: 10px; padding: 6px;
+    background: {field}; border: 1px solid {line}; border-radius: 12px; min-height: 24px; padding: 4px 6px;
     selection-background-color: {selected}; selection-color: {ink}; placeholder-text-color: {soft};
 }}
 QComboBox:focus, QPlainTextEdit:focus, QLineEdit:focus, QListWidget:focus {{ border-color: {ring}; }}
@@ -248,7 +253,7 @@ def card(*things, name="card"):
 
 
 def glass_shadow(panel):
-    shadow = QGraphicsDropShadowEffect(panel, blurRadius=12, xOffset=0, yOffset=2, color=QColor(0, 0, 0, 28))
+    shadow = QGraphicsDropShadowEffect(panel, blurRadius=26, xOffset=0, yOffset=4, color=QColor(0, 0, 0, 24))
     panel.setGraphicsEffect(shadow)
 
 
@@ -416,6 +421,12 @@ class Home(Page):
         self.drive = button("", self.open_drive, "chip", "Everything you say, in your own Google Drive")
         self.calls = button("", lambda: w.go("Meetings"), "chip", "What happens when a call starts")
         self.speech = button("", lambda: w.go("Settings"), "chip", "Where your speech becomes text")
+        for chip, glyph, colour in ((self.mic, "\ue720", ICON_COLOURS[0]),
+                                    (self.drive, "\ue753", ICON_COLOURS[1]),
+                                    (self.calls, "\ue717", ICON_COLOURS[5]),
+                                    (self.speech, "\ue950", ICON_COLOURS[3])):
+            chip.setIcon(glyph_icon(glyph, colour))
+            chip.setIconSize(QSize(18, 18))
         self.box.addLayout(flow(self.mic, self.speech, self.drive, self.calls))
         w.c.drive_changed.connect(lambda _: self.chips())
         insights = button("View Insights", lambda: w.go("Insights"))
@@ -433,10 +444,10 @@ class Home(Page):
 
     def chips(self):
         mic = self.store["mic"] or "Windows default"
-        self.mic.setText("\ue720  " + (mic if len(mic) < 24 else mic[:22] + "\u2026"))
-        self.speech.setText("\ue950  " + self.c.speech_place())
-        self.drive.setText("\ue753  Google Drive: " + ("connected" if self.c.drive.connected else "connect"))
-        self.calls.setText("\ue717  Call notes: " + {"start": "automatic", "ask": "remind me"}.get(self.store["auto_meeting"], "off"))
+        self.mic.setText(mic if len(mic) < 24 else mic[:22] + "\u2026")
+        self.speech.setText(self.c.speech_place())
+        self.drive.setText("Google Drive: " + ("connected" if self.c.drive.connected else "connect"))
+        self.calls.setText("Call notes: " + {"start": "automatic", "ask": "remind me"}.get(self.store["auto_meeting"], "off"))
 
     def to_notes(self, h, action):
         self.store.notes().insert(0, {"id": str(time.time_ns()), "time": time.strftime("%Y-%m-%d %H:%M"), "text": h["text"]}); self.store.keep_notes()
@@ -449,7 +460,7 @@ class Home(Page):
             self.c.keys.click()
 
     def state(self):
-        self.speech.setText("\ue950  " + self.c.speech_place())
+        self.speech.setText(self.c.speech_place())
         self.speak[self.store["mode"]].setChecked(True)
         if self.retry_button:
             self.retry_button.setVisible(self.c.can_retry())
@@ -1572,10 +1583,11 @@ class Window(QWidget):
         self.stack, self.buttons, self.group = SlideStack(), {}, QButtonGroup(self)
         made = {"Home": Home, "Meetings": Meetings, "Notes": Notes, "Dictionary": Dictionary, "Snippets": Snippets, "Style": Style_, "AI writing": Rewrite, "Insights": Insights}
         self.pages = {}
-        for name, glyph in self.PAGES:
+        for (name, glyph), colour in zip(self.PAGES, ICON_COLOURS):
             if name == "Settings":
                 nav.addStretch()
-            b = QPushButton(name, objectName="nav", checkable=True); b.setCursor(Qt.PointingHandCursor); b.setIcon(glyph_icon(glyph)); b.clicked.connect(lambda _=False, n=name: self.go(n))
+            b = QPushButton(name, objectName="nav", checkable=True, iconSize=QSize(24, 24))
+            b.setCursor(Qt.PointingHandCursor); b.setIcon(glyph_icon(glyph, colour)); b.clicked.connect(lambda _=False, n=name: self.go(n))
             self.group.addButton(b); nav.addWidget(b); self.buttons[name] = b
             self.pages[name] = page = Settings(self, modes) if name == "Settings" else made[name](self)
             self.stack.addWidget(page)
@@ -1603,8 +1615,6 @@ class Window(QWidget):
             qt.setStyleSheet(sheet)
         if self.guide:
             self.guide.show_step(self.guide.step)
-        for name, glyph in self.PAGES:
-            self.buttons[name].setIcon(glyph_icon(glyph))
         if self.isVisible():
             self.material()
 
@@ -1615,7 +1625,13 @@ class Window(QWidget):
     def paintEvent(self, _):
         # Clear the alpha backing store for DWM while keeping the native frame.
         p = QPainter(self); p.setCompositionMode(QPainter.CompositionMode_Source)
-        p.fillRect(self.rect(), tone("tint" if self._backdrop else "base"))
+        gradient = QLinearGradient(0, 0, self.width(), self.height() * .45)
+        for position, name in TINT_STOPS:
+            colour = tone(name)
+            if not self._backdrop:
+                colour.setAlpha(255)
+            gradient.setColorAt(position, colour)
+        p.fillRect(self.rect(), gradient)
 
     def nativeEvent(self, event_type, message):
         if event_type == b"windows_generic_MSG" and wt.MSG.from_address(int(message)).message in (0x001A, 0x031E):
@@ -1679,8 +1695,13 @@ class Window(QWidget):
             QTimer.singleShot(0, self, self.show_guide)
 
 
-def glyph_icon(glyph):
-    from PySide6.QtGui import QIcon, QPixmap
-    pm = QPixmap(40, 40); pm.fill(Qt.transparent)
-    p = QPainter(pm); f = QFont("Segoe MDL2 Assets"); f.setPixelSize(30); p.setFont(f); p.setPen(tone("soft")); p.drawText(pm.rect(), Qt.AlignCenter, glyph); p.end()
+def glyph_icon(glyph, colour):
+    pm = QPixmap(48, 48); pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen); p.setBrush(QColor(colour))
+    p.drawRoundedRect(QRectF(0, 0, 48, 48), 12, 12)
+    f = QFont("Segoe MDL2 Assets"); f.setPixelSize(28)
+    p.setFont(f); p.setPen(Qt.white); p.drawText(pm.rect(), Qt.AlignCenter, glyph)
+    p.end()
     return QIcon(pm)

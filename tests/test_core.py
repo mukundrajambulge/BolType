@@ -24,14 +24,15 @@ class WindowDesignTests(unittest.TestCase):
             for window.look["dark"] in (False, True):
                 for name in window.colours():
                     self.assertTrue(window.tone(name).isValid(), name)
-                self.assertLess(window.tone("tint").alpha(), 255)
+                for _, name in window.TINT_STOPS:
+                    self.assertLess(window.tone(name).alpha(), 255, name)
         finally:
             window.look["dark"] = before
 
     def test_theme_contrast_over_extreme_wallpapers(self):
         import re
         from PySide6.QtGui import QColor
-        from boltype.window import DARK, LIGHT
+        from boltype.window import DARK, ICON_COLOURS, LIGHT, TINT_STOPS
 
         def rgb(value):
             if value.startswith("#"):
@@ -51,16 +52,22 @@ class WindowDesignTests(unittest.TestCase):
             return (high + .05) / (low + .05)
 
         for theme in (LIGHT, DARK):
-            # Behind a light window Windows' own acrylic is never darker than #888888 (measured over solid black).
+            # Keep the light acrylic floor at half grey, including over a black wallpaper.
+            stops = [name for _, name in TINT_STOPS]
+            solid = [(name, rgb(theme[name])[:3]) for name in ["base", *stops]]
             for wallpaper in ((.5, .5, .5) if theme is LIGHT else (0, 0, 0), (1, 1, 1)):
-                for base in (over(theme["tint"], wallpaper), rgb(theme["base"])[:3]):
+                acrylic = [(name, over(theme[name], wallpaper)) for name in stops]
+                for stop, base in solid + acrylic:
                     for surface in ("page", "card", "hero", "side", "field", "quiet", "hover", "selected"):
                         bg = base if surface == "page" else over(theme[surface], base)
                         for text in ("ink", "soft", "muted", "link"):
-                            with self.subTest(theme=theme["base"], wallpaper=wallpaper, surface=surface, text=text):
+                            with self.subTest(theme=theme["base"], wallpaper=wallpaper, stop=stop, surface=surface, text=text):
                                 self.assertGreaterEqual(contrast(rgb(theme[text])[:3], bg), 4.5)
                 for surface in ("fill", "pressed"):
                     self.assertGreaterEqual(contrast((1, 1, 1), rgb(theme[surface])[:3]), 4.5)
+        for colour in ICON_COLOURS:
+            with self.subTest(icon=colour):
+                self.assertGreaterEqual(contrast((1, 1, 1), rgb(colour)[:3]), 3)
 
     def test_history_more_menu_and_row_actions(self):
         from types import SimpleNamespace
