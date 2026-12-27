@@ -1,7 +1,11 @@
 import os, sys, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import tempfile
 import numpy as np
+from boltype import app as _app
 from boltype.core import *
+
+_app.FOLDER = tempfile.mkdtemp()  # tests never write to the real logs
 
 
 def fake_windows_storage(name, raw):

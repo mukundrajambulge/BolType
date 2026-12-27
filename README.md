@@ -2,6 +2,8 @@
 
 Lekhani was called BolType until version 33
 
+Version 38 adds a glass interface that follows Windows transparency and animation settings.
+
 Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed into the app you are using. Windows only.
 
 - Tap Right Ctrl twice to keep listening hands-free, once to stop. Esc throws it away.

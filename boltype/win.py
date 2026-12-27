@@ -16,6 +16,53 @@ user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 
+user32.SystemParametersInfoW.argtypes = [w.UINT, w.UINT, w.LPVOID, w.UINT]
+user32.SystemParametersInfoW.restype = w.BOOL
+
+
+class _HighContrast(ctypes.Structure):
+    _fields_ = [("size", w.UINT), ("flags", w.DWORD), ("scheme", w.LPWSTR)]
+
+
+def animations_enabled():
+    enabled = w.BOOL()
+    return bool(user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0) and enabled.value)
+
+
+def transparency_enabled():
+    contrast = _HighContrast(ctypes.sizeof(_HighContrast))
+    if not user32.SystemParametersInfoW(0x42, contrast.size, ctypes.byref(contrast), 0) or contrast.flags & 1:
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            return bool(winreg.QueryValueEx(key, "EnableTransparency")[0])
+    except FileNotFoundError:
+        return True  # Windows default
+    except OSError:
+        return False
+
+
+def backdrop(hwnd, dark):
+    """Apply the system material to a framed HWND, or restore its solid client area."""
+    try:
+        dwm = ctypes.WinDLL("dwmapi")
+        attr, extend = dwm.DwmSetWindowAttribute, dwm.DwmExtendFrameIntoClientArea
+    except (OSError, AttributeError):
+        return False
+    margins = ctypes.c_int * 4
+    attr.argtypes = [w.HWND, w.DWORD, w.LPCVOID, w.DWORD]; attr.restype = w.LONG
+    extend.argtypes = [w.HWND, ctypes.POINTER(margins)]; extend.restype = w.LONG
+
+    def set_(name, number):
+        value = ctypes.c_int(number)
+        return attr(hwnd, name, ctypes.byref(value), ctypes.sizeof(value)) == 0
+
+    if set_(20, dark) and transparency_enabled() and (set_(38, 3) or set_(38, 2)) and extend(hwnd, margins(-1, -1, -1, -1)) == 0:
+        return True
+    set_(38, 1)
+    extend(hwnd, margins())
+    return False
+
 KEYS = {"Right Ctrl": 0xA3, "Right Alt": 0xA5, "F8": 0x77, "F9": 0x78, "Pause": 0x13}
 MODIFIERS = (0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C)
 NO_LETTERS = {0x14, 0x2C, 0x90, 0x91, *range(0xA6, 0xB8)}  # Caps Lock, Print Screen, volume, media: they leave text and caret alone
@@ -572,7 +619,7 @@ def migrate_shortcut(shell_folder):
         raise FileExistsError("The Lekhani shortcut points to a different program")
 
 
-VERSION = "38"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "39"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]

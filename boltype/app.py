@@ -1,6 +1,7 @@
 """The pill, the tray icon, the settings window, and the dictation flow that connects them."""
 import datetime
 import json
+import math
 import os
 import re
 import sys
@@ -12,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import sounddevice as sd
 from PySide6.QtCore import QMimeData, QObject, QPoint, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QKeySequenceEdit, QMenu, QSystemTrayIcon, QWidget
 
 from . import calls, meeting, win
@@ -26,7 +27,7 @@ from .learn import Learner, fixes, judge
 from .live import Live
 from .remote import guess_names
 from .recorder import Microphones, NO_MIC, Recorder
-from .window import Home, Window
+from .window import Home, LIGHT, PILL, Window, font
 
 FOLDER = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "BolType")
 MODES = {"auto": "Auto (Hindi, Marathi, English and mixed)", "hi": "Hindi + English", "mr": "Marathi + English", "en": "English only"}
@@ -1416,11 +1417,13 @@ class Pill(QWidget):
         super().__init__(None, Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
         self.c, self.menu, self.hover, self.shape, self.screen_ = c, menu, False, (42.0, 9.0), None
         self.pressed = self.moving = None
+        self.target, self.origin, self.started = self.shape, self.shape, 0.0
+        self.motion, self.glass = win.animations_enabled(), win.transparency_enabled()
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setMouseTracking(True)
         self.setAccessibleName("Lekhani")
-        self.font_ = QFont("Segoe UI", 10, QFont.DemiBold)
+        self.font_ = font(10, QFont.DemiBold)
         self.anim = QTimer(self, interval=16, timeout=self._step)
         c.changed.connect(self.refresh)
         c.meeting_changed.connect(self.update)
@@ -1440,18 +1443,33 @@ class Pill(QWidget):
 
     def refresh(self):
         if self.c.phase == "idle" and not self.c.language_note and not self.c.store["show_pill"]:
-            self.hide()
+            self.anim.stop(); self.hide()
             return
-        width = int(max(self.goal()[0], self.shape[0], 72)) + 8
+        goal = self.goal()
+        if goal != self.target:
+            self.target, self.origin, self.started = goal, self.shape, time.monotonic()
+        if not self.motion:
+            self.shape = goal
+        self.refresh_size()
+        if not self.isVisible():
+            self.show()
+        if self.motion and (self.shape != goal or self.c.phase == "working"):
+            if not self.anim.isActive():
+                self.anim.start()
+        else:
+            self.anim.stop()
+        self.update()
+
+    def preferences(self):
+        self.motion, self.glass = win.animations_enabled(), win.transparency_enabled()
+        self.refresh()
+
+    def refresh_size(self):
+        width = int(max(self.target[0], self.shape[0], 72)) + 8
         mid = self.place(width)
         want = (mid.x() - width // 2, mid.y() - 23, width, 46)
         if self.geometry().getRect() != want:
             self.setGeometry(*want)
-        if not self.isVisible():
-            self.show()
-        if not self.anim.isActive():
-            self.anim.start()
-        self.update()
 
     def place(self, width):
         """Middle of the pill: where the user dragged it, or the bottom of the screen the mouse is on."""
@@ -1474,16 +1492,15 @@ class Pill(QWidget):
         self.refresh()
 
     def _step(self):
-        a, b = self.shape, self.goal()
-        self.shape = tuple(x + (y - x) * 0.3 if abs(y - x) > 0.5 else y for x, y in zip(a, b))
-        if self.shape == b and self.c.phase != "working":
+        if self.shape != self.target:
+            t = (time.monotonic() - self.started) * 36
+            rest = (1 + t) * math.exp(-t)  # critically damped spring
+            self.shape = tuple(y + (x - y) * rest for x, y in zip(self.origin, self.target)) if t < 9 else self.target
+            if self.shape == self.target:
+                self.refresh_size()
+        if self.shape == self.target and self.c.phase != "working":
             self.anim.stop()
-            self.refresh_size()
         self.update()
-
-    def refresh_size(self):
-        if self.isVisible() and self.width() != int(max(self.goal()[0], 72)) + 8:
-            self.refresh()
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -1493,12 +1510,18 @@ class Pill(QWidget):
         box = QRectF(mid.x() - sw / 2, mid.y() - sh / 2, sw, sh)
         language = self.c.language_note
         note = self.c.note or language
-        quiet = phase == "idle" and not language and not self.hover
-        p.setPen(QColor(255, 255, 255, 60))
-        p.setBrush(QColor(128, 128, 128, 120) if quiet else QColor(18, 20, 26, 240))
-        p.drawRoundedRect(box, sh / 2, sh / 2)
-        p.setClipRect(box)
         p.setPen(Qt.NoPen)
+        for grow, alpha in ((3, 9), (2, 15), (1, 25)):
+            shadow = box.adjusted(-grow, -grow, grow, grow).translated(0, 1)
+            p.setBrush(QColor(0, 0, 0, alpha)); p.drawRoundedRect(shadow, shadow.height() / 2, shadow.height() / 2)
+        body = QLinearGradient(box.topLeft(), box.bottomLeft())
+        body.setColorAt(0, QColor(*PILL["top"], 229 if self.glass else 255))
+        body.setColorAt(1, QColor(*PILL["bottom"], 245 if self.glass else 255))
+        edge = QLinearGradient(box.topLeft(), box.bottomLeft())
+        edge.setColorAt(0, QColor(255, 255, 255, 128)); edge.setColorAt(0.5, QColor(255, 255, 255, 33)); edge.setColorAt(1, QColor(255, 255, 255, 55))
+        path = QPainterPath(); path.addRoundedRect(box, sh / 2, sh / 2)
+        p.fillPath(path, QBrush(body)); p.strokePath(path, QPen(QBrush(edge), 1))
+        p.setClipPath(path)
         p.setBrush(Qt.white)
         if note:
             p.setPen(Qt.white); p.setFont(self.font_)
@@ -1509,22 +1532,25 @@ class Pill(QWidget):
         elif phase == "idle" and self.hover:
             p.drawEllipse(mid, 4, 4)
         elif phase in ("recording", "free"):
+            wave = QLinearGradient(0, mid.y() - 10, 0, mid.y() + 10)
+            wave.setColorAt(0, Qt.white); wave.setColorAt(1, QColor(PILL["wave"]))
+            p.setBrush(QBrush(wave))
             for i, v in enumerate(self.c.levels):
                 h = 3 + 18 * v
                 p.drawRoundedRect(QRectF(mid.x() - 41 + i * 6, mid.y() - h / 2, 3, h), 1.5, 1.5)
             if phase == "free":
                 p.setBrush(QColor(255, 255, 255, 45)); p.drawEllipse(QPointF(box.left() + 21, mid.y()), 13, 13)
-                p.setBrush(QColor(235, 64, 52)); p.drawEllipse(QPointF(box.right() - 21, mid.y()), 13, 13)
+                p.setBrush(QColor(PILL["red"])); p.drawEllipse(QPointF(box.right() - 21, mid.y()), 13, 13)
                 p.setBrush(Qt.white); p.drawRoundedRect(QRectF(box.right() - 25.5, mid.y() - 4.5, 9, 9), 2, 2)
                 pen = p.pen(); pen.setStyle(Qt.SolidLine); pen.setColor(Qt.white); pen.setWidthF(2); p.setPen(pen)
                 x, y = box.left() + 21, mid.y()
                 p.drawLine(QPointF(x - 4, y - 4), QPointF(x + 4, y + 4)); p.drawLine(QPointF(x - 4, y + 4), QPointF(x + 4, y - 4))
         elif phase == "working":
             for i in range(3):
-                p.setBrush(QColor(255, 255, 255, int(90 + 165 * max(0, np.sin(time.time() * 7 - i * 0.9)))))
+                p.setBrush(QColor(255, 255, 255, int(90 + 165 * max(0, math.sin(time.monotonic() * 7 - i * 0.9))) if self.motion else 255))
                 p.drawEllipse(QPointF(mid.x() - 12 + i * 12, mid.y()), 3, 3)
         if self.c.meeting and self.c.meeting.state == "listening" and phase == "idle" and not language and not self.hover:
-            p.setClipping(False); p.setBrush(QColor(235, 64, 52)); p.drawEllipse(mid, 4.5, 4.5)  # taking meeting notes
+            p.setClipping(False); p.setBrush(QColor(PILL["red"])); p.drawEllipse(mid, 4.5, 4.5)  # taking meeting notes
 
     def enterEvent(self, _):
         self.hover = True
@@ -1569,7 +1595,7 @@ class Pill(QWidget):
 def icon():
     pm = QPixmap(64, 64); pm.fill(Qt.transparent)
     p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing); p.setPen(Qt.NoPen)
-    p.setBrush(QColor("#5b63e6")); p.drawRoundedRect(2, 14, 60, 36, 18, 18)
+    p.setBrush(QColor(LIGHT["fill"])); p.drawRoundedRect(2, 14, 60, 36, 18, 18)
     p.setBrush(Qt.white)
     for i, h in enumerate((8, 18, 26, 14, 20, 8)):
         p.drawRoundedRect(QRectF(13 + i * 7, 32 - h / 2, 4, h), 2, 2)
@@ -1608,6 +1634,7 @@ class App:
         self.menu.addAction("Open Lekhani", self.open_settings)
         self.menu.addAction("Quit Lekhani", self.qt.quit)
         self.pill = Pill(self.c, self.menu)
+        self.settings.system_look_changed.connect(self.pill.preferences)
         self.tray = QSystemTrayIcon(icon(), self.qt)
         self.tray.setToolTip("Lekhani"); self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(lambda why: self.open_settings() if why == QSystemTrayIcon.Trigger else None)
