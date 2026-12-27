@@ -39,10 +39,10 @@ def _normal(text):
 class Live:
     FEW = 5  # letters or backspaces at a time, so that little goes wrong if a key is pressed meanwhile
 
-    def __init__(self, window, front, typed, clicked, around, send, reset, log):
+    def __init__(self, window, front, typed, clicked, around, send, reset, log, note=lambda what: None):
         self.window, self.front, self.typed, self.clicked = window, front, typed, clicked
         self.around, self.send, self.reset, self.log = around, send, reset, log
-        self.shown, self.started, self.broken, self.readable = "", False, False, False
+        self.shown, self.started, self.broken, self.note = "", False, False, note
         self.lock, self.stop, self.done = threading.RLock(), threading.Event(), threading.Event()
         self.pieces, self.current, self.previous, self.languages = [], [], [], []
         self.clicked()
@@ -72,49 +72,79 @@ class Live:
     def target(self, texts, d):
         return join(provisional(t, d) for t in [*texts, *self.pieces[len(texts):], " ".join(self.current)])
 
-    def safe(self, tail="", patient=True):
-        """tail: what should stand before the caret. That only counts in apps where it was right before: some report the caret wrongly."""
-        clicked = self.clicked()
-        if self.broken or self.front() != self.window or self.started and (self.typed() or clicked):
+    def stopped(self, why):
+        if not self.broken:
             self.broken = True
+            self.note("live text stopped: " + why)
+        return False
+
+    def before(self):
+        edges = self.around() if self.shown else None
+        return None if edges is None or None in edges[:2] else (_normal(edges[0]), _normal(edges[0] + "|" + edges[1]))
+
+    def safe(self):
+        """May the text be changed? After a click or a key only if the app shows that the caret is still behind it."""
+        if self.broken:
             return False
-        if tail:
-            for wait in (0.05, 0.1, 0.2, 0.3, 0.4, 0) if patient else (0.05, 0):  # slow apps show the last letters a moment later
-                edges = self.around()
-                if edges is None or edges[0] is None:
-                    return self.safe()
-                if _normal(edges[0]).endswith(_normal(tail)):
-                    self.readable = True
-                    return self.safe()
-                time.sleep(wait)
-            if not self.readable:
-                return self.safe()
-            self.broken = patient  # while the user speaks: perhaps the app is only slow, so the next round looks again
-            return False
+        if self.front() != self.window:
+            return self.stopped("another window")
+        clicked = self.clicked()
+        if self.started and (clicked or self.typed()):
+            got = self.before()
+            if not (self.shown and got and got[0].endswith(_normal(self.shown[-100:]))):
+                return self.stopped("click" if clicked else "key")
+            self.reset(False)
         return True
+
+    def left(self):
+        """Is the caret now in front of or inside the text? Only a clear yes counts: many apps are slow or report something else."""
+        tail = _normal(self.shown[-100:])
+        for wait in (0.05, 0.1, 0.2, 0.3, 0):
+            got = self.before()
+            if len(tail) < 4 or not got or got[0].endswith(tail) or tail in got[0] or "|" in tail:
+                return False
+            at = got[1].find("|")
+            around = got[1][:at] + got[1][at + 1:]
+            if around.find(tail) < 0:
+                return False
+            time.sleep(wait)
+        return True
+
+    def swallowed(self):
+        """How many letters more than asked for were deleted: some apps take a whole syllable, and Ctrl a whole word."""
+        got, tail = self.before(), _normal(self.shown[-60:])
+        if not got or len(tail) < 4 or tail in got[0]:
+            return 0
+        return next((k for k in range(1, min(len(tail) - 3, 30)) if got[0].endswith(tail[:-k])), 0)
 
     def show(self, target, *, preview=False):
         with self.lock:
             try:
                 if not self.safe():
                     return target == self.shown
-                n, gone = len(commonprefix([self.shown, target])), False
+                n = len(commonprefix([self.shown, target]))
                 if n and any(re.match(r"[\u0900-\u097f\u200c\u200d]", s[n:n + 1])
                              for s in (self.shown, target)) and not self.shown[n - 1].isspace():
                     while n and not self.shown[n - 1].isspace():
                         n -= 1
-                if self.shown and (len(self.shown) > n or not self.readable) and not self.safe(self.shown[-100:], not preview):
-                    return False
-                while len(self.shown) > n:
-                    count = min(self.FEW, len(self.shown) - n)
-                    if not self.safe() or preview and self.stop.is_set() or not self._send("", count, preview):
-                        return False
-                    self.shown = self.shown[:-count]
-                    if self.shown and (not gone or len(self.shown) < 60) and not self.safe(self.shown[-100:]):
-                        return False  # this app deletes more than a letter each time, or a key made it a whole word: stop before the user's own text
-                    gone = True
-                if gone and self.shown and not self.safe(self.shown[-100:]):
-                    return False
+                if len(self.shown) > n:
+                    if self.left():
+                        return self.stopped("caret moved")
+                    first = True
+                    while len(self.shown) > n:  # once begun it goes on to the end: half a text helps nobody
+                        count = min(self.FEW, len(self.shown) - n)
+                        if not self.safe() or not self._send("", count, preview and first):
+                            return False
+                        self.shown = self.shown[:-count]
+                        if self.shown and (first or len(self.shown) < 60):
+                            more = self.swallowed()
+                            if more:
+                                self.shown = self.shown.rstrip()[:-more]
+                        first = False
+                    n = len(self.shown)
+                    if not target.startswith(self.shown):
+                        return self.show(target)
+                    preview = False
                 for i in range(n, len(target), self.FEW):
                     batch = target[i:i + self.FEW]
                     if not self.safe() or preview and self.stop.is_set() or not self._send(batch, 0, preview):
@@ -123,8 +153,7 @@ class Live:
                 return True
             except Exception as e:
                 self.log(e)
-                self.broken = True
-                return False
+                return self.stopped("error")
 
     def _send(self, text, count, preview):
         first, typed = not self.started, self.typed()
@@ -143,6 +172,5 @@ class Live:
                 self.reset(typed)
             return False
         if not sent:
-            self.broken = True
-            self.log(RuntimeError("Live SendInput failed"))
+            self.stopped("Windows refused")
         return sent

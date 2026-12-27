@@ -81,21 +81,8 @@ class LiveTests(unittest.TestCase):
         self.typed.return_value = True
         self.blocked()
 
-    def test_clicked_even_with_no_change(self):
-        self.clicked.assert_called_once_with()
-        self.assertTrue(self.live.show("hello"))
-        self.clicked.return_value = True
-        self.assertTrue(self.live.show("hello"))
-        self.clicked.return_value = False
-        self.blocked()
-
-    def test_changed_caret_text(self):
-        self.assertTrue(self.live.show("hello"))
-        self.assertTrue(self.live.show("hello you"))  # reads back what was typed before
-        self.screen = "User: their own text"
-        self.blocked()
-
     def blocked(self):
+        self.around.side_effect = lambda: None  # the app does not say where the caret is
         before, sent = self.screen, self.sent[:]
         self.assertFalse(self.live.show(""))
         self.assertFalse(self.live.show("hello again"))
@@ -109,16 +96,6 @@ class LiveTests(unittest.TestCase):
             self.around.return_value = edges
             self.assertTrue(self.live.show(""))
             self.assertEqual(self.screen, "User: ")
-
-    def test_interaction_during_context_read(self):
-        self.assertTrue(self.live.show("hello"))
-
-        def around():
-            self.clicked.return_value = True
-            return self.screen, "", []
-
-        self.around.side_effect = around
-        self.blocked()
 
     def test_nothing_is_sent_while_a_modifier_is_held(self):
         from unittest.mock import patch
@@ -156,35 +133,53 @@ class LiveTests(unittest.TestCase):
         self.assertTrue(self.live.show("help"))
         self.assertEqual(self.screen, "User: help")
 
-    def test_app_that_deletes_whole_syllables_is_noticed_early(self):
+    def test_app_that_deletes_whole_syllables_still_ends_right(self):
+        self.live.show("hello there my old friend")
+        send, more = self.live.send, [3]
+        self.live.send = lambda text, n: send(text, n + (more.pop() if n and more else 0))
+        self.assertTrue(self.live.show("hello you"))
+        self.assertEqual(self.screen, "User: hello you")
+
+    def test_click_in_an_app_that_cannot_be_read(self):
+        self.clicked.assert_called_once_with()
+        self.live.show("hello")
+        self.clicked.return_value = True
+        self.blocked()
+        self.clicked.return_value = False
+        self.blocked()
+
+    def test_click_that_left_the_caret_there(self):
+        self.live.show("hello")
+        self.clicked.return_value = True
+        self.assertTrue(self.live.show("hello you"))
+        self.typed.return_value = True
+        self.assertTrue(self.live.show("hi"))
+        self.assertEqual(self.screen, "User: hi")
+
+    def test_caret_moved_into_the_text(self):
+        self.live.show("hello there")
+        self.around.side_effect = lambda: ("User: hello", " there", [])
+        self.assertFalse(self.live.show("bye"))
+        self.assertEqual((self.screen, self.live.broken), ("User: hello there", True))
+
+    def test_text_that_stops_matching_halfway_is_still_finished(self):
         self.live.show("hello there my friend")
-        send = self.live.send
-        self.live.send = lambda text, n: send(text, n * 2)
-        self.assertFalse(self.live.show(""))
-        self.assertEqual(self.screen, "User: hello there")
-        self.assertTrue(self.live.broken)
+        reads = [("User: hello there my friend", "", [])]
+        self.around.side_effect = lambda: reads.pop() if reads else ("something else", "", [])
+        self.assertTrue(self.live.show("Goodbye"))
+        self.assertEqual(self.screen, "User: Goodbye")
 
     def test_chat_box_with_invisible_characters(self):
         self.around.side_effect = lambda: (self.screen.rstrip() + "\ufffc", "", [])
         for text in ("hello there ", "hello there you", "Hello you"):
             self.assertTrue(self.live.show(text))
-        self.assertEqual((self.screen, self.live.readable), ("User: Hello you", True))
+        self.assertEqual(self.screen, "User: Hello you")
 
     def test_app_that_reports_the_caret_wrongly(self):
         self.around.side_effect = lambda: ("the whole page", "", [])
         for text in ("hello", "hello there", "Hi there"):
             self.assertTrue(self.live.show(text))
         self.assertEqual(self.screen, "User: Hi there")
-
-    def test_slow_app_while_speaking_only_waits(self):
-        self.live.show("hello")
-        self.live.show("hello there")
-        self.around.side_effect = lambda: ("User: hel", "", [])
-        self.assertFalse(self.live.show("hi", preview=True))
-        self.assertFalse(self.live.broken)
-        self.around.side_effect = lambda: (self.screen, "", [])
-        self.assertTrue(self.live.show("hi"))
-        self.assertEqual(self.screen, "User: hi")
 
     def test_preview_has_no_emoji(self):
         from boltype.app import DEFAULTS
@@ -250,6 +245,7 @@ class LiveTests(unittest.TestCase):
                             _piece=Mock(), last_window=None, finished=Mock())
         self.live.show("hello")
         self.clicked.return_value = True
+        self.around.side_effect = lambda: None
         s = {"live": self.live, "live_program": "notepad.exe", "live_edges": None,
              "live_spaced": False, "edit": None, "texts": ["hi press enter"]}
         with patch.object(app.win, "target", return_value=(7, "notepad.exe", None)), \
@@ -406,6 +402,31 @@ class FakeMicrophones:
         stream = Stream()
         self.streams.append(stream)
         return stream
+
+
+class MicrophoneChoice(unittest.TestCase):
+    def test_no_bare_sockets_and_the_good_one_again(self):
+        from types import SimpleNamespace
+        from boltype.recorder import Microphones, Recorder
+        apis = [{"name": "MME", "devices": [0], "default_input_device": 0}, {"name": "Windows WASAPI", "devices": [1], "default_input_device": 1},
+                {"name": "Windows WDM-KS", "devices": [2, 3], "default_input_device": 2}]
+        tried = []
+
+        def stream(device, **options):
+            tried.append((device, "extra_settings" in options))
+            return SimpleNamespace(start=lambda: None, close=lambda: None)
+
+        audio = SimpleNamespace(query_hostapis=lambda: apis, default=SimpleNamespace(hostapi=0), InputStream=stream, _terminate=lambda: None, _initialize=lambda: None,
+                                query_devices=lambda: [{"name": n, "max_input_channels": 1} for n in ("Array (Intel", "Array (Intel Smart Sound)", "Microphone 2 (Realtek)", "Stereo Mix")],
+                                WasapiSettings=lambda auto_convert: auto_convert)
+        inputs, r = Microphones(audio, lambda e: None), Recorder(lambda v: None)
+        inputs.open(r)
+        for _ in range(3):
+            inputs.recover(r)
+        self.assertEqual(tried, [(0, False), (1, True), (0, False), (0, False)])
+        apis[:] = apis[2:]  # nothing else: better than nothing
+        inputs.open(Recorder(lambda v: None))
+        self.assertEqual(tried[-1][0], 2)
 
 
 class MicrophoneTests(unittest.TestCase):

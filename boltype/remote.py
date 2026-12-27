@@ -24,7 +24,7 @@ class Link:
     def __init__(self, host, key):
         self.args = [SSH, "-i", key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=4",
                      "-o", "ServerAliveInterval=2", "-o", "ServerAliveCountMax=2", host, self.COMMAND]
-        self.process, self.answers, self.lock, self.failed = None, None, threading.Lock(), 0.0
+        self.process, self.answers, self.lock, self.failed, self.problem = None, None, threading.Lock(), 0.0, ""
 
     @classmethod
     def from_file(cls, path):
@@ -110,7 +110,8 @@ class Link:
                         if "error" in got:
                             return None  # it works, but not for this question
                         return got["text"]
-                    except (OSError, ValueError, KeyError):
+                    except (OSError, ValueError, KeyError) as e:
+                        self.problem = str(e) or type(e).__name__
                         self._close()
                         attempts = 0 if fresh else attempts - 1
                 else:

@@ -625,10 +625,12 @@ class Controller(QObject):
     def _recover_mic(self, s):
         if not s["cancelled"] and not s.get("ending"):
             try:
+                lost = s["recorder"].name
                 r = self.inputs.recover(s["recorder"])
                 if s.get("chosen_mic"):
                     self.missing_mic = (s["chosen_mic"], r.name)
-                note = f"Microphone changed to {r.name}"
+                note = "" if r.name == lost else f"Microphone changed to {r.name}"
+                diary(f"microphone stopped; now {r.name}")
             except Exception as e:
                 log(e)
                 note = s["mic_problem"] = NO_MIC
@@ -690,7 +692,7 @@ class Controller(QObject):
         around = lambda: self.context.around(ticket, window)
         send = lambda text, n: win.type_live(text, n, window)
         live = s["live"] = self.live_before = Live(window, lambda: win.front()[0], lambda: self.keys.typed_since,
-                                win.clicked, around, send, lambda v: setattr(self.keys, "typed_since", v), log)
+                                win.clicked, around, send, lambda v: setattr(self.keys, "typed_since", v), log, diary)
         s["live_audio"] = threading.Lock()
         s["live_program"] = program
         threading.Thread(target=self._live, args=(s, live, key, before), daemon=True, name="live").start()
@@ -793,6 +795,8 @@ class Controller(QObject):
             elif len(audio) < 3 * RATE:  # too short to hear the language in
                 language = language or s.get("before")
             text, language = self.engine.transcribe(audio, mode, language)
+            if text:
+                s.setdefault("by", []).append(getattr(self.engine, "where", ""))
             if text and len(audio) > len(s.get("voice", ())):
                 s["voice"] = audio
             s["before"] = language or (s.get("before") if s.get("before_mode") == mode else None)
@@ -950,7 +954,7 @@ class Controller(QObject):
                     self.learner.watch(typed.strip() if fitted else text, guesses)
             if enter and not problem:
                 if live:
-                    if not live.broken and win.press_enter(window, guard=lambda: live.safe(live.shown[-100:])):
+                    if not live.broken and win.press_enter(window, guard=live.safe):
                         self.last_window = None
                     if not text:
                         problem = "entered"
@@ -966,6 +970,8 @@ class Controller(QObject):
                 except Exception as e:
                     log(e)
             self.finished.emit(None, text, problem or "")
+            if not retry and s.get("by") and hasattr(self, "engine"):
+                note_dictation(self, s, live, problem)
             if text and d["learn_voice"] and self.my_voice.wants_more() and len(s.get("voice", ())) >= 3 * RATE:
                 self.watcher.submit(self._learn_voice, s["voice"])
         except Exception as e:
@@ -1382,6 +1388,25 @@ def log(e):
             f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "".join(traceback.format_exception(e)) + "\n")
     except OSError:
         pass
+
+
+def diary(what):
+    """What happened when, for finding problems: never what was said."""
+    try:
+        path = os.path.join(FOLDER, "diary.log")
+        with open(path, "a" if not os.path.exists(path) or os.path.getsize(path) < 100000 else "w", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + what + "\n")
+    except OSError:
+        pass
+
+
+def note_dictation(c, s, live, problem):
+    here, remote = s["by"].count("laptop"), getattr(c.engine, "remote", None)
+    why = getattr(remote, "problem", "")
+    diary(f"dictation {s.get('seconds', 0):.0f} s, microphone {getattr(s.get('recorder'), 'name', '')}, pieces {len(s['by'])}, by the laptop {here}"
+          + (f" ({why})" if here and why else "") + (", live" if live else "") + (f", {problem}" if problem else ""))
+    if here and remote and not problem:
+        c.said.emit("Your server didn't answer in time, so this text is less accurate")
 
 
 class Pill(QWidget):

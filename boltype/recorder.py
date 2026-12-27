@@ -77,8 +77,11 @@ class Microphones:
         preferred = self.audio.default.hostapi
         # Keep saved names on the same host API.
         order = sorted(range(len(apis)), key=lambda i: (i != preferred, i))
+        # WDM-KS offers the bare sockets and chips, without the noise reduction and volume control of Windows, and empty sockets too.
+        order = [i for i in order if apis[i]["name"] != "Windows WDM-KS"] or order
         all_devices = self.audio.query_devices()
-        inputs = {i: d["name"] for i, d in enumerate(all_devices) if d["max_input_channels"]}
+        inputs = {i: d["name"] for i, d in enumerate(all_devices) if d["max_input_channels"] and any(i in apis[a]["devices"] for a in order)}
+        self.wasapi = {i for a in order if apis[a]["name"] == "Windows WASAPI" for i in apis[a]["devices"]}
         devices = {}
         for api in order:
             for i in apis[api]["devices"]:
@@ -101,13 +104,13 @@ class Microphones:
             devices, inputs, defaults = self._devices()
             automatic = [i for i in (*defaults, *devices.values(), *inputs) if i in inputs and
                          not any(word in inputs[i].lower() for word in VIRTUAL)]
-            for i in dict.fromkeys([devices[chosen]] + automatic if chosen in devices else automatic):
-                if inputs[i] == failed or inputs[i] in r.failed:
-                    continue
+            # One that stopped comes last, but does come: after a hiccup it is often the only good microphone.
+            for i in sorted(dict.fromkeys([devices[chosen]] + automatic if chosen in devices else automatic), key=lambda i: inputs[i] == failed or inputs[i] in r.failed):
                 try:
+                    convert = getattr(self.audio, "WasapiSettings", None) if i in self.wasapi else None
                     r.stream = self.audio.InputStream(device=i, samplerate=RATE, channels=1, dtype="float32",
                                                       blocksize=BLOCK, latency="low", callback=r.block,
-                                                      finished_callback=r.ended)
+                                                      finished_callback=r.ended, **({"extra_settings": convert(auto_convert=True)} if convert else {}))
                     r.name = inputs[i]
                     r.warm = not start
                     self.opened.add(r)

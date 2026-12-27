@@ -18,6 +18,7 @@ advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 
 KEYS = {"Right Ctrl": 0xA3, "Right Alt": 0xA5, "F8": 0x77, "F9": 0x78, "Pause": 0x13}
 MODIFIERS = (0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C)
+NO_LETTERS = {0x14, 0x2C, 0x90, 0x91, *range(0xA6, 0xB8)}  # Caps Lock, Print Screen, volume, media: they leave text and caret alone
 SHORTCUTS = {"again": "Ctrl+Alt+Z", "edit": "Ctrl+Alt+X", "write": "Ctrl+Alt+W", "meeting": "Ctrl+Alt+N", "language": "Ctrl+Alt+L"}
 HOTKEYS = {"again": 1, "edit": 2, "write": 9, "meeting": 10, "language": 11}
 HOT_ACTIONS = {hid: action for action, hid in HOTKEYS.items()}
@@ -213,7 +214,7 @@ class KeyListener:
                 if down and not bit:
                     self.stop_on_release = False
                 actions = [] if bit or altgr and vk != KeyMachine.ESC else self.machine.key(vk, down)
-                if down and vk not in MODIFIERS and not (vk == KeyMachine.ESC and actions == ["cancel"] and getattr(self, "live", False)):
+                if down and vk not in MODIFIERS and vk not in NO_LETTERS and not (vk == KeyMachine.ESC and actions == ["cancel"] and getattr(self, "live", False)):
                     self.typed_since = True
         for a in actions:
             self.on_action(a)
@@ -571,7 +572,7 @@ def migrate_shortcut(shell_folder):
         raise FileExistsError("The Lekhani shortcut points to a different program")
 
 
-VERSION = "37"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "38"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]
