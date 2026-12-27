@@ -91,6 +91,7 @@ class LiveTests(unittest.TestCase):
 
     def test_changed_caret_text(self):
         self.assertTrue(self.live.show("hello"))
+        self.assertTrue(self.live.show("hello you"))  # reads back what was typed before
         self.screen = "User: their own text"
         self.blocked()
 
@@ -162,6 +163,28 @@ class LiveTests(unittest.TestCase):
         self.assertFalse(self.live.show(""))
         self.assertEqual(self.screen, "User: hello there")
         self.assertTrue(self.live.broken)
+
+    def test_chat_box_with_invisible_characters(self):
+        self.around.side_effect = lambda: (self.screen.rstrip() + "\ufffc", "", [])
+        for text in ("hello there ", "hello there you", "Hello you"):
+            self.assertTrue(self.live.show(text))
+        self.assertEqual((self.screen, self.live.readable), ("User: Hello you", True))
+
+    def test_app_that_reports_the_caret_wrongly(self):
+        self.around.side_effect = lambda: ("the whole page", "", [])
+        for text in ("hello", "hello there", "Hi there"):
+            self.assertTrue(self.live.show(text))
+        self.assertEqual(self.screen, "User: Hi there")
+
+    def test_slow_app_while_speaking_only_waits(self):
+        self.live.show("hello")
+        self.live.show("hello there")
+        self.around.side_effect = lambda: ("User: hel", "", [])
+        self.assertFalse(self.live.show("hi", preview=True))
+        self.assertFalse(self.live.broken)
+        self.around.side_effect = lambda: (self.screen, "", [])
+        self.assertTrue(self.live.show("hi"))
+        self.assertEqual(self.screen, "User: hi")
 
     def test_preview_has_no_emoji(self):
         from boltype.app import DEFAULTS

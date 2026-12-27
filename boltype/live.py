@@ -32,7 +32,8 @@ def provisional(raw, d):
 
 
 def _normal(text):
-    return text.replace("\r\n", "\n").replace("\xa0", " ")
+    """Chat boxes add invisible characters, and some hide a space at the end."""
+    return re.sub(r"[\ufffc\u200b\u2060\ufeff]", "", text.replace("\r\n", "\n").replace("\xa0", " ")).rstrip()
 
 
 class Live:
@@ -41,7 +42,7 @@ class Live:
     def __init__(self, window, front, typed, clicked, around, send, reset, log):
         self.window, self.front, self.typed, self.clicked = window, front, typed, clicked
         self.around, self.send, self.reset, self.log = around, send, reset, log
-        self.shown, self.started, self.broken = "", False, False
+        self.shown, self.started, self.broken, self.readable = "", False, False, False
         self.lock, self.stop, self.done = threading.RLock(), threading.Event(), threading.Event()
         self.pieces, self.current, self.previous, self.languages = [], [], [], []
         self.clicked()
@@ -71,18 +72,24 @@ class Live:
     def target(self, texts, d):
         return join(provisional(t, d) for t in [*texts, *self.pieces[len(texts):], " ".join(self.current)])
 
-    def safe(self, tail=""):
+    def safe(self, tail="", patient=True):
+        """tail: what should stand before the caret. That only counts in apps where it was right before: some report the caret wrongly."""
         clicked = self.clicked()
         if self.broken or self.front() != self.window or self.started and (self.typed() or clicked):
             self.broken = True
             return False
         if tail:
-            for wait in (0.05, 0.1, 0.2, 0.3, 0):  # slow apps show the last letters a moment later
+            for wait in (0.05, 0.1, 0.2, 0.3, 0.4, 0) if patient else (0.05, 0):  # slow apps show the last letters a moment later
                 edges = self.around()
-                if edges is None or edges[0] is None or _normal(edges[0]).endswith(_normal(tail)):
+                if edges is None or edges[0] is None:
+                    return self.safe()
+                if _normal(edges[0]).endswith(_normal(tail)):
+                    self.readable = True
                     return self.safe()
                 time.sleep(wait)
-            self.broken = True
+            if not self.readable:
+                return self.safe()
+            self.broken = patient  # while the user speaks: perhaps the app is only slow, so the next round looks again
             return False
         return True
 
@@ -96,15 +103,15 @@ class Live:
                              for s in (self.shown, target)) and not self.shown[n - 1].isspace():
                     while n and not self.shown[n - 1].isspace():
                         n -= 1
-                if len(self.shown) > n and not self.safe(self.shown[-100:]):
+                if self.shown and (len(self.shown) > n or not self.readable) and not self.safe(self.shown[-100:], not preview):
                     return False
                 while len(self.shown) > n:
                     count = min(self.FEW, len(self.shown) - n)
                     if not self.safe() or preview and self.stop.is_set() or not self._send("", count, preview):
                         return False
                     self.shown = self.shown[:-count]
-                    if not gone and self.shown and not self.safe(self.shown[-100:]):  # does this app delete one letter each time?
-                        return False
+                    if self.shown and (not gone or len(self.shown) < 60) and not self.safe(self.shown[-100:]):
+                        return False  # this app deletes more than a letter each time, or a key made it a whole word: stop before the user's own text
                     gone = True
                 if gone and self.shown and not self.safe(self.shown[-100:]):
                     return False
