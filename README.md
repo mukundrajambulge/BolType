@@ -44,12 +44,14 @@ Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed
 - **Names from the screen:** spells names the way they appear in the box you write in, read on this PC only and never saved (Dictionary).
 - **Code words:** in code editors, spoken styles ("camel case user name"), file names ("main dot py") and matching identifiers are formatted automatically (Style > Clean-up).
 - **First-time guide & calmer Settings:** a 4-step guide runs once on first start (or from Settings > Show the guide), and Shortcuts, Backup and About sit behind "More settings".
-- **Insights:** words per day, speed, time saved. Home keeps your last dictations, with your exact words before clean-up.
+- **Insights:** words per day, speed and time saved. Open it from the side menu or **View Insights** on Home.
+- **What you said:** Copy and Correct are on each Home history row. Open **More** for Copy my exact words (when available), To notes and Delete.
+- **Look:** Light is the default. Settings > Look also offers Dark and Automatic. The window uses Windows acrylic when available.
 - English grammar is fixed by Gemma 4 on your server; an answer that is more than a correction is thrown away. Marathi and Hindi stay as spoken.
 - **Styles:** formal in email, casual in chats, your choice at work and elsewhere. The app or website in front decides; other apps can be assigned on the Style page.
 - **Write for me:** click where the text should go, press Ctrl+Alt+W, say what you need ("email to my professor that I am ill") and tap Right Ctrl.
 - Select text, press Ctrl+Alt+X, say what to change ("make this shorter", "मराठीत कर") and tap Right Ctrl.
-- Drag the pill to move it. Its menu has "Move the pill back to the bottom".
+- The pill expands when you speak and can show up to two lines of live words. Drag it to move it. Its menu has "Move the pill back to the bottom".
 - Install or update: `python install.py` in this folder. The first time it downloads the small speech models (64 MB). Settings, history and meetings are in `%APPDATA%\BolType`.
 
 There is no .exe because Smart App Control in Windows blocks programs without a paid signing certificate.

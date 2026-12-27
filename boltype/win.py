@@ -47,17 +47,23 @@ def backdrop(hwnd, dark):
     try:
         dwm = ctypes.WinDLL("dwmapi")
         attr, extend = dwm.DwmSetWindowAttribute, dwm.DwmExtendFrameIntoClientArea
+        composition = dwm.DwmIsCompositionEnabled
     except (OSError, AttributeError):
         return False
     margins = ctypes.c_int * 4
     attr.argtypes = [w.HWND, w.DWORD, w.LPCVOID, w.DWORD]; attr.restype = w.LONG
     extend.argtypes = [w.HWND, ctypes.POINTER(margins)]; extend.restype = w.LONG
+    composition.argtypes = [ctypes.POINTER(w.BOOL)]; composition.restype = w.LONG
 
     def set_(name, number):
         value = ctypes.c_int(number)
         return attr(hwnd, name, ctypes.byref(value), ctypes.sizeof(value)) == 0
 
-    if set_(20, dark) and transparency_enabled() and (set_(38, 3) or set_(38, 2)) and extend(hwnd, margins(-1, -1, -1, -1)) == 0:
+    set_(20, dark)
+    enabled = w.BOOL()
+    # Transient Window (3) is Desktop Acrylic. Unsupported systems use the solid client.
+    if (transparency_enabled() and composition(ctypes.byref(enabled)) == 0 and enabled.value
+            and set_(38, 3) and extend(hwnd, margins(-1, -1, -1, -1)) == 0):
         return True
     set_(38, 1)
     extend(hwnd, margins())
@@ -619,7 +625,7 @@ def migrate_shortcut(shell_folder):
         raise FileExistsError("The Lekhani shortcut points to a different program")
 
 
-VERSION = "39"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "40"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]

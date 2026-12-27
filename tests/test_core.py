@@ -16,6 +16,97 @@ def fake_windows_storage(name, raw):
         raise OSError("Invalid test data") from e
 
 
+class WindowDesignTests(unittest.TestCase):
+    def test_every_theme_colour_can_be_painted(self):
+        from boltype import window
+        before = window.look["dark"]
+        try:
+            for window.look["dark"] in (False, True):
+                for name in window.colours():
+                    self.assertTrue(window.tone(name).isValid(), name)
+                self.assertLess(window.tone("tint").alpha(), 255)
+        finally:
+            window.look["dark"] = before
+
+    def test_theme_contrast_over_extreme_wallpapers(self):
+        import re
+        from PySide6.QtGui import QColor
+        from boltype.window import DARK, LIGHT
+
+        def rgb(value):
+            if value.startswith("#"):
+                return (*QColor(value).getRgbF()[:3], 1)
+            return tuple(int(n) / 255 for n in re.findall(r"\d+", value))
+
+        def over(value, background):
+            *channels, alpha = rgb(value)
+            return tuple(a * alpha + b * (1 - alpha) for a, b in zip(channels, background))
+
+        def contrast(a, b):
+            def luminance(colour):
+                linear = (v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in colour)
+                return sum(v * weight for v, weight in zip(linear, (.2126, .7152, .0722)))
+
+            low, high = sorted((luminance(a), luminance(b)))
+            return (high + .05) / (low + .05)
+
+        for theme in (LIGHT, DARK):
+            # Behind a light window Windows' own acrylic is never darker than #888888 (measured over solid black).
+            for wallpaper in ((.5, .5, .5) if theme is LIGHT else (0, 0, 0), (1, 1, 1)):
+                for base in (over(theme["tint"], wallpaper), rgb(theme["base"])[:3]):
+                    for surface in ("page", "card", "hero", "side", "field", "quiet", "hover", "selected"):
+                        bg = base if surface == "page" else over(theme[surface], base)
+                        for text in ("ink", "soft", "muted", "link"):
+                            with self.subTest(theme=theme["base"], wallpaper=wallpaper, surface=surface, text=text):
+                                self.assertGreaterEqual(contrast(rgb(theme[text])[:3], bg), 4.5)
+                for surface in ("fill", "pressed"):
+                    self.assertGreaterEqual(contrast((1, 1, 1), rgb(theme[surface])[:3]), 4.5)
+
+    def test_history_more_menu_and_row_actions(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QPushButton
+        from boltype.window import Home
+
+        qt = QApplication.instance() or QApplication(["test_core", "-platform", "offscreen"])
+        with tempfile.TemporaryDirectory() as folder:
+            store = _app.Store(folder)
+            entry = {"text": "Clean words", "raw": "My exact words", "time": "2026-01-01 12:00"}
+            older = {"text": "Older dictation", "time": "2026-01-01 11:00"}
+            store.history[:] = [entry, older]
+            controller = SimpleNamespace(store=store, changed=Mock(), drive_changed=Mock(),
+                                         retry_choices=Mock(), can_retry=lambda: False)
+            home = Home(SimpleNamespace(c=controller))
+            try:
+                home.resize(550, 440)
+                home.history()
+                home.show()
+                qt.processEvents()
+                more, older_more = [b for b in home.findChildren(QPushButton) if b.text() == "More"]
+                exact, notes, delete = more.menu().actions()
+                self.assertEqual([a.text() for a in (exact, notes, delete)], ["Copy my exact words", "To notes", "Delete"])
+                self.assertEqual([a.text() for a in older_more.menu().actions()], ["To notes", "Delete"])
+                self.assertEqual(len([b for b in home.findChildren(QPushButton) if b.text() == "Copy" and b.isVisible()]), 2)
+                self.assertEqual(len([b for b in home.findChildren(QPushButton) if b.text() == "Correct" and b.isVisible()]), 2)
+                more.setFocus()
+                self.assertTrue(more.hasFocus())
+                QTest.keyClick(more, Qt.Key_Space)
+                self.assertTrue(more.menu().isVisible())
+                QTest.keyClick(more.menu(), Qt.Key_Escape)
+                with patch("boltype.window.copy") as copy:
+                    exact.trigger()
+                    copy.assert_called_once_with(entry["raw"])
+                notes.trigger()
+                self.assertEqual(store.notes()[0]["text"], entry["text"])
+                self.assertFalse(notes.isEnabled())
+                delete.trigger()
+                self.assertEqual(store.history, [older])
+            finally:
+                home.close()
+
+
 class LiveTests(unittest.TestCase):
     def setUp(self):
         from unittest.mock import Mock
