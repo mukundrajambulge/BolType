@@ -1,6 +1,6 @@
 import os, re, sys, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import tempfile
+import tempfile, time
 import numpy as np
 from boltype import app as _app
 from boltype.core import *
@@ -2186,7 +2186,8 @@ class SentWhileSpoken(unittest.TestCase):
                 answers.append({"text": "hello"})
             process.stdin.write = write
             process.kill = lambda: process.poll.configure_mock(return_value=1)
-            self.r.process, self.r._answer = process, lambda seconds: answers.pop(0)
+            self.r.process = self.r.ready = process
+            self.r._answer = lambda seconds: answers.pop(0)
         self.connect = connect
         self.r._connect = lambda: self.r.process and self.r.process.poll() is None or connect()
         connect()
@@ -2253,6 +2254,68 @@ class SentWhileSpoken(unittest.TestCase):
             s.more("k", i * RATE, np.full(RATE, i, np.float32))
         self.assertIsNone(s.part("k", 0, RATE))
         self.assertEqual(set(s.part("k", 140 * RATE, 141 * RATE)), {140})
+
+
+class AfterABreak(unittest.TestCase):
+    def controller(self, where, texts):
+        from types import SimpleNamespace
+        said = iter(texts)
+        e = Mock(where="laptop", remote=Mock(failed=0.0, loading=False), editor=None)
+
+        def transcribe(*a, **k):
+            e.where = next(where)
+            return next(said), "mr"
+        e.transcribe = transcribe
+        return SimpleNamespace(engine=e, store=Mock(data=dict(_app.DEFAULTS, grammar=False)))
+
+    def session(self):
+        return dict(recorder=None, cancelled=False, mode="auto", language=None, texts=[], edit=None)
+
+    def test_server_does_it_again(self):
+        c, s = self.controller(iter(["laptop", "server", "laptop", "server", "server"]), ["wrng", "two", "thre", "wrong", "three"]), self.session()
+        for _ in range(3):
+            _app.Controller._piece(c, s, np.ones(RATE))
+        self.assertEqual([a[0] for a in s["again"]], [0, 2])
+        s["ending"] = True; self.assertFalse(_app.catch_up(c, s)); s["ending"] = False  # the last words go first
+        self.assertTrue(_app.catch_up(c, s)); self.assertTrue(_app.catch_up(c, s)); self.assertFalse(_app.catch_up(c, s))
+        self.assertEqual((s["texts"], s["by"], s["redone"]), (["wrong", "two", "three"], ["server"] * 3, 2))
+
+    def test_what_is_there_stays_if_the_server_fails_again(self):
+        c, s = self.controller(iter(["laptop", "laptop", "server"]), ["one", "on", ""]), self.session()
+        _app.Controller._piece(c, s, np.ones(RATE))
+        self.assertFalse(_app.catch_up(c, s))
+        self.assertEqual((s["texts"], len(s["again"])), (["one"], 1))
+        self.assertTrue(_app.catch_up(c, s))  # it heard nothing: keep the words
+        self.assertEqual((s["texts"], s["again"]), (["one"], []))
+        c.engine.remote.failed = 1.0; s["again"] = [1]
+        self.assertFalse(_app.catch_up(c, s))
+
+    def test_end_waits_only_a_moment(self):
+        c, s = self.controller(iter(["laptop"]), ["one"]), self.session()
+        _app.Controller._piece(c, s, np.ones(RATE))
+
+        def slow(*a, **k):
+            time.sleep(.5); c.engine.where = "server"
+            return "late", "mr"
+        c.engine.transcribe = slow; began = time.monotonic()
+        _app.catch_up_all(c, s, .1)
+        self.assertLess(time.monotonic() - began, .4); time.sleep(.6)
+        self.assertEqual((s["texts"], s["by"]), (["one"], ["laptop"]))
+
+    def test_new_connection_soon_but_not_all_the_time(self):
+        r = remote.Remote("nobody@nowhere", "key"); r.warm = Mock()
+        r.recover(); self.assertFalse(r.warm.called)
+        r.failed = 5.0; r.recover(); r.failed = 5.0; r.recover()
+        time.sleep(.1); self.assertEqual(r.warm.call_count, 1)
+
+    def test_sound_waits_for_the_new_connection(self):
+        from boltype.recorder import Recorder
+        rec = Recorder(lambda v: None); rec.fresh = []; r = remote.Remote("nobody@nowhere", "key"); up = remote.Upload(r, rec)
+        rec.block(np.ones((800, 1), np.float32), 800, None, None); up.push()
+        r.process = Mock(poll=Mock(return_value=None)); up.push()  # connected, but still loading
+        self.assertEqual((len(rec.fresh), up.process), (1, None))
+        r.ready = r.process; up.push()
+        self.assertEqual((rec.fresh, up.first, up.end), ([], 0, 800))
 
 
 class NameGuesses(unittest.TestCase):

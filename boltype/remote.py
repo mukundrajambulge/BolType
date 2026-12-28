@@ -33,6 +33,7 @@ class Link:
         self.args = [SSH, "-i", key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=4",
                      "-o", "ServerAliveInterval=2", "-o", "ServerAliveCountMax=2", host, self.COMMAND]
         self.process, self.answers, self.lock, self.failed, self.problem = None, None, threading.Lock(), 0.0, ""
+        self.ready = None  # the process, once the program at the other end listens
         self.writing = threading.Lock()  # sound may be on its way while an answer is awaited
 
     @classmethod
@@ -55,7 +56,7 @@ class Link:
     def _close(self):
         if self.process:
             self.process.kill()
-        self.process = None
+        self.process = self.ready = None
 
     def _connect(self):
         if self.process and self.process.poll() is None:
@@ -72,6 +73,7 @@ class Link:
         self.process, self.answers = p, answers
         if not self._answer(self.START).get("ready"):
             raise OSError("the server didn't start")
+        self.ready = p
 
     def _answer(self, seconds):
         try:
@@ -157,6 +159,7 @@ class Link:
 
 class Remote(Link):
     COMMAND = "boltype-asr/venv/bin/python boltype-asr/worker.py " + _tag()
+    AGAIN, tried = 2, 0.0
     LOAD, loading = 90, False  # seconds, when the model must come from the server's disk; it can't answer meanwhile
 
     def transcribe(self, wav, language, roman, place=None):
@@ -178,6 +181,12 @@ class Remote(Link):
             self.ask({"n": 0, "lang": "hi", "roman": roman}, b"", self.LOAD, wait=0.1)  # nothing to do if it is already busy
         finally:
             self.loading = False
+
+    def recover(self):
+        """The line broke while somebody is talking: try again now, not only when PAUSE is over. Meanwhile this PC writes."""
+        if self.failed and not self.loading and time.monotonic() - self.tried >= self.AGAIN:
+            self.tried, self.failed = time.monotonic(), 0.0
+            threading.Thread(target=self.warm, args=(False,), daemon=True, name="recover").start()
 
 
 class Upload:
@@ -201,12 +210,14 @@ class Upload:
 
     def push(self):
         with self.lock:
-            at, x = self.recorder.unsent()
-            process = self.remote.process
-            if not len(x) or not self.allowed():
-                self.process = self.process if not len(x) else None
+            process = self.remote.ready
+            if not process or process.poll() is not None:  # the sound waits in the recorder
+                self.process = None
                 return
-            if not process or process.poll() is not None:
+            at, x = self.recorder.unsent()
+            if not len(x):
+                return
+            if not self.allowed():
                 self.process = None
                 return
             if process is not self.process:  # a new connection knows nothing of what came before

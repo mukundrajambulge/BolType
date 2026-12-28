@@ -786,6 +786,12 @@ class Controller(QObject):
             s["asked"] = False
             s["chunks"].append(piece)
             self.worker.submit(self._piece, s, piece, r.place)
+        if s.get("again") and self.engine.remote:
+            if self.engine.remote.failed:
+                self.engine.remote.recover()
+            elif self.engine.remote.ready and not self.engine.remote.loading and not s.get("catching_up"):
+                s["catching_up"] = True
+                self.worker.submit(catch_up, self, s)
         if time.time() - s["started"] > LONGEST:
             self.keys.reset()
             self.finish()
@@ -815,6 +821,8 @@ class Controller(QObject):
             s["before"] = language or (s.get("before") if s.get("before_mode") == mode else None)
             s["before_mode"] = mode
             s["texts"].append(text)
+            if text and getattr(self.engine, "remote", None) and s["by"][-1] == "laptop":
+                s.setdefault("again", []).append((len(s["texts"]) - 1, len(s["by"]) - 1, audio, mode, language, place))
             if "used_modes" in s:
                 s["used_modes"].append(mode)
             if s.get("recorder") and not s.get("ending"):
@@ -886,6 +894,8 @@ class Controller(QObject):
                     if not live.started:
                         live = None
             self._piece(s, audio, s.get("place"))
+            if s.get("again"):
+                catch_up_all(self, s)
             mode = s.get("mode")
             if any(used != mode for used in s.get("used_modes", ())):
                 for i, (chunk, used) in enumerate(zip(s["chunks"], s["used_modes"])):
@@ -1410,6 +1420,43 @@ def log(e):
         pass
 
 
+def catch_up(self, s, last=False):
+    """The line broke and this PC wrote a piece: the server, which hears much better, does the oldest one again. -> did it?"""
+    try:
+        remote = self.engine.remote
+        if s["cancelled"] or s.get("ending") and not last or not s.get("again") or not remote or remote.failed or remote.loading:
+            return False
+        i, by, audio, mode, language, place = s["again"][0]
+        texts, done_by = s["texts"], s["by"]
+        sent = {"sent": (s["upload"], *place)} if place and s.get("upload") else {}
+        text, _ = self.engine.transcribe(audio, mode, language, **sent)
+        if self.engine.where != "server":
+            return False
+        del s["again"][0]
+        if text:
+            texts[i], done_by[by] = text, "server"
+            s["redone"] = s.get("redone", 0) + 1
+        return True
+    except Exception as e:
+        log(e)
+        s["again"] = []
+        return False
+    finally:
+        s["catching_up"] = False
+
+
+def catch_up_all(self, s, seconds=3):
+    """At the end nobody should wait long for it: what isn't back in time stays as this PC heard it."""
+    def run():
+        while time.monotonic() < until and catch_up(self, s, True):
+            pass
+    until = time.monotonic() + seconds
+    thread = threading.Thread(target=run, daemon=True, name="catch up")
+    thread.start()
+    thread.join(seconds)
+    s["texts"], s["by"] = s["texts"][:], s["by"][:]  # an answer that comes later changes nothing
+
+
 def grammar_early(self, s):
     """Has the finished sentences corrected while you are still talking."""
     try:
@@ -1440,7 +1487,7 @@ def note_dictation(c, s, live, problem):
     here, remote = s["by"].count("laptop"), getattr(c.engine, "remote", None)
     why = getattr(remote, "problem", "")
     diary(f"dictation {s.get('seconds', 0):.0f} s, microphone {getattr(s.get('recorder'), 'name', '')}, pieces {len(s['by'])}, by the laptop {here}"
-          + (f" ({why})" if here and why else "") + (", live" if live else "") + (f", {problem}" if problem else ""))
+          + (f" ({why})" if here and why else "") + (f", {s['redone']} done again by the server" if s.get("redone") else "") + (", live" if live else "") + (f", {problem}" if problem else ""))
     if here and remote and not problem:
         c.said.emit("Your server didn't answer in time, so this text is less accurate")
 
