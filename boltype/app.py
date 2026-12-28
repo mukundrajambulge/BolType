@@ -28,7 +28,8 @@ from .learn import Learner, fixes, judge
 from .live import Live
 from .remote import guess_names
 from .recorder import Microphones, NO_MIC, Recorder
-from .window import DEFAULT_THEME, Home, LIGHT, Window, font
+from .window import (DEFAULT_THEME, GLYPHS, SPACE_4, SPACE_12, SPACE_16,
+                     WAVE_TONES, Home, Window, capsule_radius, draw_glyph, font, look, tone)
 
 FOLDER = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "BolType")
 MODES = {"auto": "Auto (Hindi, Marathi, English and mixed)", "hi": "Hindi + English", "mr": "Marathi + English", "en": "English (still notices Marathi and Hindi)"}
@@ -1419,11 +1420,9 @@ class Pill(QWidget):
 
     IDLE_SIZE = (38.0, 10.0)
     FADE_TIME = .16
-    SIZE_TIME = .28
+    SIZE_TIME = .18
 
     def __init__(self, c, menu):
-        from .window import WAVE_COLOURS
-
         super().__init__(None, Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
         self.c, self.menu, self.hover, self.shape, self.screen_ = c, menu, False, self.IDLE_SIZE, None
         self.pressed = self.moving = None
@@ -1435,7 +1434,7 @@ class Pill(QWidget):
         self.mix_started = self.frame
         self.listening_phase = "recording"
         self.live_words = ""
-        self.wave_colours = tuple(map(QColor, WAVE_COLOURS))
+        self.wave_colours = tuple(tone(name) for name in WAVE_TONES)
         self.glow_level = 0.
         self.body_cache = self.words_cache = None
         self.motion, self.glass = win.animations_enabled(), win.transparency_enabled()
@@ -1494,7 +1493,7 @@ class Pill(QWidget):
         self.refresh_size()
         if not self.isVisible():
             self.show()
-        if self.motion and (listening or working or self.shape != goal or self.mix != self.mix_target):
+        if self.motion and (self.shape != goal or self.mix != self.mix_target or self.active_motion()):
             if not self.anim.isActive():
                 self.frame = now
                 self.anim.start()
@@ -1519,6 +1518,7 @@ class Pill(QWidget):
 
     def preferences(self):
         self.motion, self.glass = win.animations_enabled(), win.transparency_enabled()
+        self.wave_colours = tuple(tone(name) for name in WAVE_TONES)
         self.refresh()
 
     def refresh_size(self):
@@ -1556,7 +1556,6 @@ class Pill(QWidget):
             self.shape = self.transition(self.origin, self.target, (now - self.started) / self.SIZE_TIME)
             if self.shape == self.target:
                 self.refresh_size()
-        listening = self.c.phase in ("recording", "free")
         elapsed = now - self.frame
         if self.mix != self.mix_target:
             progress = min(1., (now - self.mix_started) / self.FADE_TIME)
@@ -1570,9 +1569,16 @@ class Pill(QWidget):
         self.wave += (level - self.wave) * (1 - exp(-elapsed / speed))
         self.glow_level += (self.wave - self.glow_level) * (1 - exp(-elapsed / .65))
         self.frame = now
-        if self.shape == self.target and self.mix == self.mix_target and not listening and self.c.phase != "working":
+        if self.shape == self.target and self.mix == self.mix_target and not self.active_motion():
             self.anim.stop()
         self.update()
+
+    def active_motion(self):
+        return self.c.phase in ("recording", "free", "working") and not (self.c.note or self.c.language_note)
+
+    def hideEvent(self, event):
+        self.anim.stop()
+        super().hideEvent(event)
 
     @staticmethod
     def transition(origin, target, progress):
@@ -1582,7 +1588,7 @@ class Pill(QWidget):
         return tuple(max(1., end + (start - end) * remaining) for start, end in zip(origin, target))
 
     def draw_words(self, painter, rect, text, recent=False):
-        if rect.width() < 24 or rect.height() < 22:
+        if rect.width() < 24 or rect.height() < QFontMetrics(self.font_).height():
             return
         key = text, int(rect.width()), recent
         if not self.words_cache or key != self.words_cache[0]:
@@ -1616,29 +1622,21 @@ class Pill(QWidget):
                 words = layout.text()[start:start + line.textLength()].strip()
                 words = "…" + words if left else words + "…"
                 words = QFontMetrics(self.font_).elidedText(words, Qt.ElideLeft if left else Qt.ElideRight, key[1])
-                painter.drawText(QRectF(rect.x(), y, rect.width(), line.height()), Qt.AlignCenter, words)
+                painter.drawText(QRectF(rect.x(), y, rect.width(), line.height()), Qt.AlignHCenter if recent else Qt.AlignLeft, words)
             else:
-                line.draw(painter, QPointF(rect.center().x() - line.naturalTextWidth() / 2, y))
+                line.draw(painter, QPointF(rect.center().x() - line.naturalTextWidth() / 2 if recent else rect.x(), y))
             y += line.height()
 
     def paintEvent(self, _):
-        from .window import tone
-
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor(0, 0, 0, 1))  # so the thin idle line is easy to click
+        p.fillRect(self.rect(), tone("pill_hit"))  # so the thin idle line is easy to click
         box = self.body_rect()
         mid = box.center()
         idle, listening, working = self.mix
-        path, body, edge, glow, shadows = self._body(box)
+        path, body, edge, _, shadows = self._body(box)
         for shadow, brush in shadows:
             p.fillPath(shadow, brush)
-        if listening:
-            strength = listening * (.18 + .42 * self.glow_level)
-            for pen, scale in glow:
-                p.setOpacity(strength * scale)
-                p.strokePath(path, pen)
-            p.setOpacity(1)
         p.fillPath(path, body)
         p.strokePath(path, edge)
         p.setClipPath(path)
@@ -1646,12 +1644,12 @@ class Pill(QWidget):
         p.setPen(tone("ink"))
         note = self.c.note or self.c.language_note
         if note:
-            self.draw_words(p, box.adjusted(14, 2, -14, -2), note)
+            self.draw_words(p, box.adjusted(SPACE_12, 2, -SPACE_12, -2), note)
             return
         if idle:
             p.setOpacity(idle)
             meeting = self.c.meeting and self.c.meeting.state == "listening"
-            p.setPen(Qt.NoPen); p.setBrush(tone("fill" if meeting or self.hover else "track"))
+            p.setPen(Qt.NoPen); p.setBrush(tone("pressed" if self.pressed else "fill" if meeting or self.hover else "track"))
             width = 6 if meeting or self.hover else 16
             p.drawRoundedRect(QRectF(mid.x() - width / 2, mid.y() - 1.5, width, 3), 1.25, 1.25)
         if working:
@@ -1662,45 +1660,40 @@ class Pill(QWidget):
             live = self.live_words and box.width() > 130
             if live:
                 p.setPen(tone("ink"))
-                self.draw_words(p, box.adjusted(56, 2, -16, -2), self.live_words, recent=True)
+                self.draw_words(p, box.adjusted(56, 2, -SPACE_16, -2), self.live_words, recent=True)
             self.draw_levels(p, box.left() + 29 if live else mid.x(), mid.y(),
                              5 if live else 13, min(22., box.height() * .68))
             if self.listening_phase == "free" and self.has_controls():
                 cancel, stop = self.control_rects()
-                p.setBrush(tone("quiet")); p.drawEllipse(cancel)
-                p.setBrush(tone("fill")); p.drawEllipse(stop)
-                p.setBrush(Qt.white); p.drawRoundedRect(stop.adjusted(7, 7, -7, -7), 1.5, 1.5)
-                p.setPen(QPen(tone("ink"), 1.5))
-                x, y = cancel.center().x(), cancel.center().y()
-                p.drawLine(QPointF(x - 3, y - 3), QPointF(x + 3, y + 3))
-                p.drawLine(QPointF(x - 3, y + 3), QPointF(x + 3, y - 3))
+                p.setPen(Qt.NoPen)
+                p.setBrush(tone("field")); p.drawEllipse(cancel)
+                p.setBrush(tone("fill_hover" if self.hover else "fill")); p.drawEllipse(stop)
+                if self.pressed:
+                    point = QPointF(self.mapFromGlobal(self.pressed[0]))
+                    p.setBrush(tone("down" if cancel.contains(point) else "pressed"))
+                    p.drawEllipse(cancel if cancel.contains(point) else stop)
+                draw_glyph(p, cancel, GLYPHS["close"], size=12)
+                p.setBrush(tone("on_fill")); p.drawRoundedRect(stop.adjusted(7, 7, -7, -7), 1.5, 1.5)
 
     def _body(self, box):
-        from .window import look, tone
-
-        key = (box, look["dark"], self.glass)
+        key = (box, look["dark"], self.glass, self.hover, bool(self.pressed))
         if self.body_cache and key == self.body_cache[0]:
             return self.body_cache[1]
-        body = QLinearGradient(box.topLeft(), box.bottomLeft())
-        for position, name, alpha in ((0, "field", 245), (1, "quiet", 225)):
-            colour = tone(name)
-            colour.setAlpha(alpha if self.glass else 255)
-            body.setColorAt(position, colour)
+        body = tone("down" if self.pressed else "hover" if self.hover else "field")
+        body.setAlpha(245 if self.glass else 255)
         edge = QPen(tone("line"), 1)
-        glow = QLinearGradient(box.topLeft(), box.topRight())
-        for position, colour in zip((0, .5, 1), self.wave_colours):
-            glow.setColorAt(position, colour)
-        glow = [(QPen(QBrush(glow), width), strength) for width, strength in ((6, .07), (3, .15))]
         path = QPainterPath()
-        radius = box.height() / 2 - .5
+        radius = capsule_radius(box.height()) - .5
         path.addRoundedRect(box, radius, radius)
         shadows = []
         for grow, alpha in ((4, 7), (3, 10), (2, 14), (1, 22)):
             shadow = box.adjusted(-grow, -grow, grow, grow).translated(0, 1)
             outline = QPainterPath()
             outline.addRoundedRect(shadow, radius + grow, radius + grow)
-            shadows.append((outline, QBrush(QColor(0, 0, 0, alpha))))
-        self.body_cache = key, (path, QBrush(body), edge, glow, shadows)
+            shade = tone("shadow")
+            shade.setAlpha(alpha)
+            shadows.append((outline, QBrush(shade)))
+        self.body_cache = key, (path, QBrush(body), edge, (), shadows)
         return self.body_cache[1]
 
     def body_rect(self):
@@ -1723,8 +1716,6 @@ class Pill(QWidget):
                      for i in range(-half, half + 1))
 
     def draw_levels(self, painter, x, y, count, height):
-        from .window import look
-
         step = 6 if count == 13 else 7
         left = x - step * (count // 2)
         gradient = QLinearGradient(left, y, 2 * x - left, y)
@@ -1759,6 +1750,7 @@ class Pill(QWidget):
             self.menu.popup(e.globalPosition().toPoint())
         elif e.button() == Qt.LeftButton:
             self.pressed = e.globalPosition().toPoint(), self.geometry().center()
+            self.update()
 
     def mouseMoveEvent(self, e):
         if self.pressed and e.buttons() & Qt.LeftButton:
@@ -1772,6 +1764,7 @@ class Pill(QWidget):
         if e.button() != Qt.LeftButton or not self.pressed:
             return
         self.pressed = None
+        self.update()
         if self.moving:
             mid = self.place(80)
             self.moving = None
@@ -1795,8 +1788,8 @@ class Pill(QWidget):
 def icon():
     pm = QPixmap(64, 64); pm.fill(Qt.transparent)
     p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing); p.setPen(Qt.NoPen)
-    p.setBrush(QColor(LIGHT["fill"])); p.drawRoundedRect(2, 14, 60, 36, 17, 17)
-    p.setBrush(Qt.white)
+    p.setBrush(tone("fill")); p.drawRoundedRect(2, 14, 60, 36, 17, 17)
+    p.setBrush(tone("on_fill"))
     for i, h in enumerate((8, 18, 26, 14, 20, 8)):
         p.drawRoundedRect(QRectF(13 + i * 7, 32 - h / 2, 4, h), 1.75, 1.75)
     p.end()

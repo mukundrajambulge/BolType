@@ -52,22 +52,191 @@ class WindowDesignTests(unittest.TestCase):
             return (high + .05) / (low + .05)
 
         for theme in (LIGHT, DARK):
-            # Keep the light acrylic floor at half grey, including over a black wallpaper.
             stops = [name for _, name in TINT_STOPS]
             solid = [(name, rgb(theme[name])[:3]) for name in ["base", *stops]]
-            for wallpaper in ((.5, .5, .5) if theme is LIGHT else (0, 0, 0), (1, 1, 1)):
+            for wallpaper in ((0, 0, 0), (1, 1, 1)):
                 acrylic = [(name, over(theme[name], wallpaper)) for name in stops]
                 for stop, base in solid + acrylic:
-                    for surface in ("page", "card", "hero", "side", "field", "quiet", "hover", "selected"):
+                    for surface in ("page", "card", "side", "field", "quiet", "hover", "selected", "down"):
                         bg = base if surface == "page" else over(theme[surface], base)
                         for text in ("ink", "soft", "muted", "link"):
                             with self.subTest(theme=theme["base"], wallpaper=wallpaper, stop=stop, surface=surface, text=text):
                                 self.assertGreaterEqual(contrast(rgb(theme[text])[:3], bg), 4.5)
-                for surface in ("fill", "pressed"):
+                for surface in ("fill", "fill_hover", "pressed"):
                     self.assertGreaterEqual(contrast((1, 1, 1), rgb(theme[surface])[:3]), 4.5)
         for colour in ICON_COLOURS:
             with self.subTest(icon=colour):
                 self.assertGreaterEqual(contrast((1, 1, 1), rgb(colour)[:3]), 3)
+
+    def test_page_spacing_radii_and_pinned_actions(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QApplication, QPushButton
+        from boltype import window
+
+        qt = QApplication.instance() or QApplication(["test_core", "-platform", "offscreen"])
+        previous = qt.styleSheet()
+        qt.setStyleSheet(window.style())
+        self.addCleanup(qt.setStyleSheet, previous)
+        self.assertEqual((window.SPACE_4, window.SPACE_8, window.SPACE_12,
+                          window.SPACE_16, window.SPACE_24), (4, 8, 12, 16, 24))
+        self.assertEqual((window.CARD_RADIUS, window.CONTROL_RADIUS, window.SMALL_RADIUS), (16, 10, 6))
+        self.assertIn(f"border-radius: {window.CARD_RADIUS}px", qt.styleSheet())
+        self.assertIn(f"border-radius: {window.CONTROL_RADIUS}px", qt.styleSheet())
+        panel = window.card(window.label("Names", "head"))
+        self.addCleanup(panel.close)
+        self.assertEqual(panel.layout().contentsMargins().left(), window.CARD_PADDING)
+        with tempfile.TemporaryDirectory() as folder:
+            c = SimpleNamespace(store=_app.Store(folder), engine=SimpleNamespace(telegram=False),
+                                changed=Mock(), drive_changed=Mock(), lesson=Mock())
+            for cls, action in ((window.Home, "Start talking"), (window.Notes, "New note"),
+                                (window.Dictionary, "Add"), (window.Snippets, "Add snippet")):
+                page = cls(SimpleNamespace(c=c))
+                try:
+                    page.resize(568, 240)
+                    page.show()
+                    qt.processEvents()
+                    self.assertEqual(page.box.contentsMargins().left(), window.PAGE_MARGIN)
+                    button = next(b for b in page.toolbar.findChildren(QPushButton) if b.text() == action)
+                    at = button.mapTo(page, QPoint()).y()
+                    page.verticalScrollBar().setValue(page.verticalScrollBar().maximum())
+                    self.assertEqual(button.mapTo(page, QPoint()).y(), at)
+                    self.assertTrue(button.isVisible())
+                    self.assertLess(at + button.height(), 240)
+                    self.assertEqual(page.horizontalScrollBar().maximum(), 0)
+                finally:
+                    page.close()
+
+    def test_minimum_window_fits_meetings_and_settings_in_both_themes(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QApplication
+        from boltype import window
+
+        qt = QApplication.instance() or QApplication(["test_core", "-platform", "offscreen"])
+        previous, dark = qt.styleSheet(), window.look["dark"]
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(window.win, "starts_with_windows", return_value=False), \
+                patch.object(window.win, "animations_enabled", return_value=False):
+            store = _app.Store(folder)
+            store["guided"] = True
+            saved = {"id": "lecture", "title": "Physics lecture", "started": "2026-01-01 11:00", "seconds": 60,
+                     "summary": "Review the lab notes.", "notes": "", "folder": "Semester 2",
+                     "lines": [{"who": "Speaker 1", "text": "Lab starts at ten.", "at": 0}]}
+            c = Mock(store=store, phase="idle", session=None, meeting=None, meeting_starting=False,
+                     engine=SimpleNamespace(editor=True, remote=True, telegram=True), recent=[],
+                     drive=SimpleNamespace(connected=True, folder=folder), thinking=False,
+                     my_voice=SimpleNamespace(centre=None, heard=0), keys=SimpleNamespace(taken={}, rewrites=range(4)),
+                     inputs=SimpleNamespace(names=["USB Microphone"]), meetings=Mock(return_value=[saved]),
+                     hot=Mock(return_value="Ctrl+Alt+M"), speech_place=Mock(return_value="Your server"),
+                     can_retry=Mock(return_value=False))
+            app = window.Window(c, _app.MODES)
+            try:
+                app.resize(760, 480)
+                app.show()
+                for theme in ("light", "dark"):
+                    store["theme"] = theme
+                    app.dress()
+                    app.go("Meetings")
+                    meetings = app.pages["Meetings"]
+                    if meetings.extra.isHidden():
+                        meetings.options()
+                    qt.processEvents()
+                    self.assertEqual(meetings.horizontalScrollBar().maximum(), 0)
+                    self.assertEqual(meetings.shown, saved)
+                    self.assertLess(meetings.go.mapTo(app, QPoint()).y() + meetings.go.height(), 240)
+                    app.go("Settings", "Shortcuts")
+                    page = app.pages["Settings"].groups["Shortcuts"]
+                    qt.processEvents()
+                    self.assertEqual(page.horizontalScrollBar().maximum(), 0)
+                    self.assertLess(page.back_button.mapTo(app, QPoint()).y() + page.back_button.height(), 240)
+                    self.assertFalse(page.back_button.icon().isNull())
+            finally:
+                app.close()
+                qt.setStyleSheet(previous)
+                window.look["dark"] = dark
+
+    def test_focused_field_scrolls_into_view(self):
+        from types import SimpleNamespace
+        from PySide6.QtWidgets import QApplication, QLineEdit, QWidget
+        from boltype import window
+
+        qt = QApplication.instance() or QApplication(["test_core", "-platform", "offscreen"])
+        page = window.Page(SimpleNamespace(c=SimpleNamespace(store={})), "Notes", "Type a note.")
+        try:
+            spacer = QWidget()
+            spacer.setFixedHeight(380)
+            edit = QLineEdit()
+            page.box.addWidget(spacer)
+            page.box.addWidget(edit)
+            page.resize(560, 200)
+            page.show()
+            page.activateWindow()
+            qt.processEvents()
+            page.verticalScrollBar().setValue(0)
+            edit.clearFocus()
+            edit.setFocus()
+            qt.processEvents()
+            self.assertGreater(page.verticalScrollBar().value(), 0)
+            self.assertTrue(page.viewport().rect().contains(edit.mapTo(page.viewport(), edit.rect().center())))
+        finally:
+            page.close()
+
+    def test_headings_and_icons_use_text_and_glyphs_separately(self):
+        import ast
+        import inspect
+        from types import SimpleNamespace
+        from PySide6.QtWidgets import QApplication, QLabel
+        from boltype import window
+
+        qt = QApplication.instance() or QApplication(["test_core", "-platform", "offscreen"])
+        tree = ast.parse(inspect.getsource(window))
+        for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+            if not isinstance(call.func, ast.Name) or call.func.id not in {"button", "label", "Button", "NavButton"}:
+                continue
+            if not call.args or not isinstance(call.args[0], ast.Constant) or not isinstance(call.args[0].value, str):
+                continue
+            text = call.args[0].value
+            self.assertNotRegex(text, r"[←-↿✓✔✗✕\ue000-\uf8ff]")
+            if call.func.id == "label" and len(call.args) > 1 and getattr(call.args[1], "value", None) in {"title", "head"}:
+                self.assertLessEqual(len(text.split()), 4, text)
+        with tempfile.TemporaryDirectory() as folder:
+            store = _app.Store(folder)
+            store["snippets"] = [["my address", "Flat 4, Sample Residency, Kothrud, Pune"]]
+            page = window.Snippets(SimpleNamespace(c=SimpleNamespace(store=store)))
+            self.addCleanup(page.close)
+            self.assertEqual(page.title.text(), "Snippets")
+            texts = [label.text() for label in page.findChildren(QLabel)]
+            self.assertIn("my address", texts)
+            self.assertIn("Flat 4, Sample Residency, Kothrud, Pune", texts)
+            self.assertTrue(all("→" not in text for text in texts))
+            self.assertEqual(len(page.findChildren(window.GlyphLabel)), 1)
+
+    def test_drive_connection_button_recovers_after_error(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from PySide6.QtWidgets import QApplication, QWidget
+        from boltype import window
+
+        qt = QApplication.instance() or QApplication(["test_core", "-platform", "offscreen"])
+        parent = QWidget()
+        self.addCleanup(parent.close)
+        controller = SimpleNamespace(drive=SimpleNamespace(connected=False), drive_changed=Mock(),
+                                     connect_drive=Mock())
+        with patch.object(window.drive, "drive_app", return_value=""), \
+                patch.object(window.QFileDialog, "getOpenFileName", return_value=("client.json", "")):
+            dialog = window.DriveSetup(SimpleNamespace(c=controller, window=lambda: parent))
+            self.addCleanup(dialog.close)
+            original = dialog.go.text()
+            dialog.sign_in()
+            self.assertFalse(dialog.go.isEnabled())
+            self.assertEqual(dialog.go.text(), "Connecting…")
+            dialog.done_("Sign-in failed.")
+            self.assertTrue(dialog.go.isEnabled())
+            self.assertEqual(dialog.go.text(), original)
+            self.assertEqual(dialog.note.text(), "Sign-in failed.")
 
     def test_history_more_menu_and_row_actions(self):
         from types import SimpleNamespace
@@ -585,6 +754,12 @@ class WrongWordTests(unittest.TestCase):
 
 
 class SettingsGroupTests(unittest.TestCase):
+    def test_rows_are_high_enough_for_two_lines(self):
+        from PySide6.QtWidgets import QApplication
+        from boltype import window
+        qt = QApplication.instance() or QApplication([])
+        self.assertIn("QPushButton#setting {{ min-height: 56px".replace("{{", "{"), window.style_sheet(window.LIGHT) if hasattr(window, "style_sheet") else open(window.__file__, encoding="utf8").read().replace("{{", "{"))
+
     def test_every_setting_is_in_one_group_and_back_works(self):
         import inspect
         from boltype import window
