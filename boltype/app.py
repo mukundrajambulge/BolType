@@ -845,7 +845,7 @@ class Controller(QObject):
         s = self.session
         if not s or s.get("ending"):
             return
-        s["ending"], s["seconds"] = True, time.time() - s["started"]
+        s["ending"], s["seconds"], s["stopped"] = True, time.time() - s["started"], time.monotonic()
         if s.get("live"):
             s["live"].stop.set()
             s["live"].safe()  # while the mouse is still where it was clicked: the pill, or elsewhere
@@ -1487,7 +1487,8 @@ def note_dictation(c, s, live, problem):
     here, remote = s["by"].count("laptop"), getattr(c.engine, "remote", None)
     why = getattr(remote, "problem", "")
     diary(f"dictation {s.get('seconds', 0):.0f} s, microphone {getattr(s.get('recorder'), 'name', '')}, pieces {len(s['by'])}, by the laptop {here}"
-          + (f" ({why})" if here and why else "") + (f", {s['redone']} done again by the server" if s.get("redone") else "") + (", live" if live else "") + (f", {problem}" if problem else ""))
+          + (f" ({why})" if here and why else "") + (f", {s['redone']} done again by the server" if s.get("redone") else "") + (", live" if live else "")
+          + (f", waited {time.monotonic() - s['stopped']:.1f} s" if "stopped" in s else "") + (f", {problem}" if problem else ""))
     if here and remote and not problem:
         c.said.emit("Your server didn't answer in time, so this text is less accurate")
 

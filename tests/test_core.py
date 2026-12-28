@@ -2152,6 +2152,23 @@ class GrammarWhileTalking(unittest.TestCase):
             self.assertEqual(g.finish(text), text)
 
 
+class Diary(unittest.TestCase):
+    def test_wait_is_noted_without_the_text(self):
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        c = SimpleNamespace(engine=SimpleNamespace(remote=None), said=Mock())
+        s = dict(by=["server"], seconds=7, texts=["secret words"], stopped=time.monotonic() - 2)
+        with patch.object(_app, "diary") as d:
+            _app.note_dictation(c, s, None, None)
+            line = d.call_args[0][0]
+            self.assertRegex(line, r"waited 2\.\d s")
+            self.assertNotIn("secret", line)
+            del s["stopped"]
+            _app.note_dictation(c, s, None, "moved")
+            self.assertNotIn("waited", d.call_args[0][0])
+
+
 class SentWhileSpoken(unittest.TestCase):
     """The real program of the server (without its model) at the other end of the line."""
     def setUp(self):
