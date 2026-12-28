@@ -114,6 +114,77 @@ class WindowDesignTests(unittest.TestCase):
                 home.close()
 
 
+class PillDesignTests(unittest.TestCase):
+    def setUp(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from PySide6.QtWidgets import QApplication
+
+        self.qt = QApplication.instance() or QApplication(["test_core", "-platform", "offscreen"])
+        self.clock = self.enterContext(patch("boltype.app.time.monotonic", return_value=100.))
+        self.motion = self.enterContext(patch("boltype.app.win.animations_enabled", return_value=True))
+        self.enterContext(patch("boltype.app.win.transparency_enabled", return_value=True))
+        self.enterContext(patch("boltype.app.win.never_take_focus"))
+        self.controller = SimpleNamespace(phase="idle", note="", language_note="", live_text="", meeting=None,
+                                          levels=[0.] * 14, changed=Mock(), meeting_changed=Mock(),
+                                          store={"show_pill": True, "pill_at": None, "key": "Right Ctrl"})
+        self.pill = _app.Pill(self.controller, None)
+        self.addCleanup(self.pill.close)
+        self.addCleanup(self.pill.anim.stop)
+
+    def advance(self, seconds):
+        for _ in range(round(seconds / .01)):
+            self.clock.return_value += .01
+            self.pill._step()
+
+    def sample(self, level):
+        self.controller.levels = self.controller.levels[1:] + [level]
+        before = self.pill.wave
+        self.pill.refresh()
+        self.assertEqual(self.pill.wave, before)
+        self.advance(.07)
+
+    def test_quiet_and_loud_speech_use_most_of_the_height(self):
+        self.controller.phase = "recording"
+        self.pill.refresh()
+        for volume in (.80, .035):
+            for _ in range(12):
+                self.sample(.012)
+            for _ in range(24):
+                for fraction in (.60, .85, 1., .65, 0., 0.):
+                    self.sample(.012 + volume * fraction)
+            self.sample(.012 + volume)
+            self.sample(.012 + volume)
+            self.assertGreater(self.pill.wave, .85)
+
+    def test_room_noise_stays_low_after_adaptation(self):
+        self.controller.phase = "recording"
+        self.pill.refresh()
+        background = (.022, .025, .023, .024)
+        for level in background * 14:
+            self.sample(level)
+        for level in background * 4:
+            self.sample(level)
+            self.assertLess(self.pill.wave, .08)
+
+    def test_timer_stops_after_idle_transition_and_with_reduced_motion(self):
+        self.assertFalse(self.pill.anim.isActive())
+        for phase in ("recording", "working", "idle"):
+            self.controller.phase = phase
+            self.pill.refresh()
+            self.assertTrue(self.pill.anim.isActive())
+            self.advance(.30)
+        self.assertEqual(self.pill.shape, self.pill.IDLE_SIZE)
+        self.assertFalse(self.pill.anim.isActive())
+        self.motion.return_value = False
+        self.controller.phase = "free"
+        self.pill.preferences()
+        self.controller.levels = [0.] * 13 + [.04]
+        self.pill.refresh()
+        self.assertGreater(self.pill.wave, .85)
+        self.assertFalse(self.pill.anim.isActive())
+
+
 class LiveTests(unittest.TestCase):
     def setUp(self):
         from unittest.mock import Mock

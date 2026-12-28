@@ -1417,22 +1417,39 @@ class Pill(QWidget):
     """Floats at the bottom of the screen and never takes the cursor away from the app you are writing in."""
 
     IDLE_SIZE = (38.0, 10.0)
-    SILENCE = (0.0,) * 14
+    FADE_TIME = .16
+    SIZE_TIME = .28
 
     def __init__(self, c, menu):
+        from .window import WAVE_COLOURS
+
         super().__init__(None, Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
         self.c, self.menu, self.hover, self.shape, self.screen_ = c, menu, False, self.IDLE_SIZE, None
         self.pressed = self.moving = None
         self.target, self.origin, self.started = self.shape, self.shape, 0.0
-        self.wave = self.wave_target = self.SILENCE
-        self.frame = 0.0
+        self.wave = self.wave_target = self.noise = self.peak = 0.0
+        self.sample = None
+        self.sample_time = self.frame = time.monotonic()
+        self.mix = self.mix_origin = self.mix_target = (1., 0., 0.)
+        self.mix_started = self.frame
+        self.listening_phase = "recording"
+        self.live_words = ""
+        self.ribbons = [QPainterPath() for _ in WAVE_COLOURS]
+        self.wave_colours = tuple(map(QColor, WAVE_COLOURS))
+        self.wave_brushes = {
+            dark: [QBrush(QColor(*colour.lighter(140 if dark else 100).getRgb()[:3], 180))
+                   for colour in self.wave_colours]
+            for dark in (False, True)
+        }
+        self.envelope = tuple(max(0., 1 - (i / 8 - 1) ** 2) ** 1.4 for i in range(17))
+        self.body_cache = self.words_cache = None
         self.motion, self.glass = win.animations_enabled(), win.transparency_enabled()
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setMouseTracking(True)
         self.setAccessibleName("Lekhani")
         self.font_ = font(10, QFont.DemiBold)
-        self.anim = QTimer(self, interval=16, timeout=self._step)
+        self.anim = QTimer(self, interval=16, timerType=Qt.PreciseTimer, timeout=self._step)
         c.changed.connect(self.refresh)
         c.meeting_changed.connect(self.update)
         win.never_take_focus(int(self.winId()))
@@ -1450,30 +1467,39 @@ class Pill(QWidget):
         return (156.0, 34.0) if p == "free" else (92.0, 32.0)
 
     def refresh(self):
-        if self.c.phase == "idle" and not self.c.language_note and not self.c.store["show_pill"]:
-            self.anim.stop(); self.hide()
-            return
         goal, now = self.goal(), time.monotonic()
+        if self.c.phase == "idle" and not self.c.language_note and not self.c.store["show_pill"]:
+            self.anim.stop()
+            self.shape = self.target = self.IDLE_SIZE
+            self.mix = self.mix_target = (1., 0., 0.)
+            self.sample = None
+            self.hide()
+            return
         if goal != self.target:
             self.target, self.origin, self.started = goal, self.shape, now
         listening = self.c.phase in ("recording", "free")
         working = self.c.phase == "working"
+        mix = (float(not listening and not working), float(listening), float(working))
+        if mix != self.mix_target:
+            self.mix_origin, self.mix_target, self.mix_started = self.mix, mix, now
         name = "Lekhani – Writing…" if working else "Lekhani"
         if self.accessibleName() != name:
             self.setAccessibleName(name)
         if listening:
-            levels = tuple(self.c.levels)
-            self.wave_target = tuple(max(left, right) for left, right in zip(levels, reversed(levels)))
+            self.listening_phase = self.c.phase
+            self.live_words = self.c.live_text if self.c.phase == "recording" else ""
+            self._sample_levels(now)
         else:
-            self.wave_target = self.SILENCE
-        if not self.motion or not listening:
-            self.wave = self.wave_target
+            self.sample = None
+            self.wave_target = 0.
         if not self.motion:
             self.shape = goal
+            self.mix = self.mix_target
+            self.wave = self.wave_target
         self.refresh_size()
         if not self.isVisible():
             self.show()
-        if self.motion and (listening or working or self.shape != goal):
+        if self.motion and (listening or working or self.shape != goal or self.mix != self.mix_target):
             if not self.anim.isActive():
                 self.frame = now
                 self.anim.start()
@@ -1481,13 +1507,29 @@ class Pill(QWidget):
             self.anim.stop()
         self.update()
 
+    def _sample_levels(self, now):
+        levels = self.c.levels
+        if levels is self.sample:
+            return
+        if self.sample is None:
+            self.peak = self.noise = self.wave = 0.
+        elapsed = min(.2, max(.04, now - self.sample_time))
+        self.sample, self.sample_time = levels, now
+        # A low percentile follows steady background noise and ignores syllable peaks.
+        floor = sorted(levels)[len(levels) // 5]
+        self.noise += (floor - self.noise) * (1 - exp(-elapsed / .45))
+        voice = max(0., levels[-1] - 1.25 * self.noise - .006)
+        self.peak = max(voice, self.peak * exp(-elapsed / 1.25))
+        self.wave_target = min(1., voice / max(.014, .85 * self.peak))
+
     def preferences(self):
         self.motion, self.glass = win.animations_enabled(), win.transparency_enabled()
         self.refresh()
 
     def refresh_size(self):
-        width = int(max(self.target[0], self.shape[0], 72)) + 12
-        height = int(max(self.target[1], self.shape[1], 30)) + 10
+        spring = .05 if self.shape != self.target else 0.
+        width = int(max(self.target[0], self.shape[0], 72) + spring * abs(self.target[0] - self.origin[0])) + 12
+        height = int(max(self.target[1], self.shape[1], 30) + spring * abs(self.target[1] - self.origin[1])) + 10
         mid = self.place(width, height)
         want = (mid.x() - width // 2, mid.y() - height // 2, width, height)
         if self.geometry().getRect() != want:
@@ -1516,17 +1558,21 @@ class Pill(QWidget):
     def _step(self):
         now = time.monotonic()
         if self.shape != self.target:
-            self.shape = self.transition(self.origin, self.target, (now - self.started) / .160)
+            self.shape = self.transition(self.origin, self.target, (now - self.started) / self.SIZE_TIME)
             if self.shape == self.target:
                 self.refresh_size()
         listening = self.c.phase in ("recording", "free")
-        if listening:
-            elapsed = now - self.frame
-            rise, fall = exp(-elapsed / .035), exp(-elapsed / .170)
-            self.wave = tuple(target + (level - target) * (rise if target > level else fall)
-                              for level, target in zip(self.wave, self.wave_target))
+        elapsed = now - self.frame
+        if self.mix != self.mix_target:
+            progress = min(1., (now - self.mix_started) / self.FADE_TIME)
+            remaining = (1 - progress) ** 2
+            self.mix = tuple(end + (start - end) * remaining
+                             for start, end in zip(self.mix_origin, self.mix_target))
+        level = self.wave_target if now - self.sample_time < .25 else 0.
+        speed = .040 if level > self.wave else .250
+        self.wave = level + (self.wave - level) * exp(-elapsed / speed)
         self.frame = now
-        if self.shape == self.target and not listening and self.c.phase != "working":
+        if self.shape == self.target and self.mix == self.mix_target and not listening and self.c.phase != "working":
             self.anim.stop()
         self.update()
 
@@ -1534,30 +1580,33 @@ class Pill(QWidget):
     def transition(origin, target, progress):
         if progress >= 1:
             return target
-        remaining = (1 - progress) ** 3
-        return tuple(end + (start - end) * remaining for start, end in zip(origin, target))
+        remaining = (1 - progress) ** 3 * cos(5.5 * progress)
+        return tuple(max(1., end + (start - end) * remaining) for start, end in zip(origin, target))
 
     def draw_words(self, painter, rect, text, recent=False):
         if rect.width() < 24 or rect.height() < 22:
             return
-        # Bound layout work for long transcripts and keep the newest words in view.
-        if recent and len(text) > 400:
-            text = "…" + text[-400:]
-        layout = QTextLayout(" ".join(text.split()), self.font_)
-        options = QTextOption()
-        options.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
-        layout.setTextOption(options)
-        lines = []
-        layout.beginLayout()
-        while (line := layout.createLine()).isValid():
-            line.setLineWidth(rect.width())
-            lines.append(line)
-            if not recent and len(lines) == 3:
-                break
-        layout.endLayout()
+        key = text, int(rect.width()), recent
+        if not self.words_cache or key != self.words_cache[0]:
+            # Bound layout work for long transcripts and keep the newest words in view.
+            if recent and len(text) > 400:
+                text = "…" + text[-400:]
+            layout = QTextLayout(" ".join(text.split()), self.font_)
+            options = QTextOption()
+            options.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+            layout.setTextOption(options)
+            lines = []
+            layout.beginLayout()
+            while (line := layout.createLine()).isValid():
+                line.setLineWidth(key[1])
+                lines.append(line)
+                if not recent and len(lines) == 3:
+                    break
+            layout.endLayout()
+            self.words_cache = key, layout, lines
+        _, layout, lines = self.words_cache
         if not lines:
             return
-        fm = QFontMetrics(self.font_)
         count = min(2, max(1, int(rect.height() / lines[0].height())))
         visible = lines[-count:] if recent else lines[:count]
         y = rect.center().y() - len(visible) * lines[0].height() / 2
@@ -1568,59 +1617,93 @@ class Pill(QWidget):
             if left or right:
                 words = layout.text()[start:start + line.textLength()].strip()
                 words = "…" + words if left else words + "…"
-                words = fm.elidedText(words, Qt.ElideLeft if left else Qt.ElideRight, int(rect.width()))
+                words = QFontMetrics(self.font_).elidedText(words, Qt.ElideLeft if left else Qt.ElideRight, key[1])
                 painter.drawText(QRectF(rect.x(), y, rect.width(), line.height()), Qt.AlignCenter, words)
             else:
                 line.draw(painter, QPointF(rect.center().x() - line.naturalTextWidth() / 2, y))
             y += line.height()
 
     def paintEvent(self, _):
+        from .window import tone
+
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.fillRect(self.rect(), QColor(0, 0, 0, 1))  # so the thin idle line is easy to click
-        phase, box = self.c.phase, self.body_rect()
+        box = self.body_rect()
         mid = box.center()
-        language = self.c.language_note
-        note = self.c.note or language
-        p.setPen(Qt.NoPen)
-        for grow, alpha in ((4, 7), (3, 10), (2, 14), (1, 22)):
-            shadow = box.adjusted(-grow, -grow, grow, grow).translated(0, 1)
-            radius = shadow.height() / 2 - .5
-            p.setBrush(QColor(0, 0, 0, alpha)); p.drawRoundedRect(shadow, radius, radius)
-        body = QLinearGradient(box.topLeft(), box.bottomLeft())
-        body.setColorAt(0, QColor(255, 255, 255, 237 if self.glass else 255))
-        body.setColorAt(1, QColor(247, 247, 249, 216 if self.glass else 255))
-        edge = QLinearGradient(box.topLeft(), box.bottomLeft())
-        edge.setColorAt(0, QColor(255, 255, 255, 255)); edge.setColorAt(1, QColor(28, 28, 30, 55))
-        radius = box.height() / 2 - .5
-        path = QPainterPath(); path.addRoundedRect(box, radius, radius)
-        p.fillPath(path, QBrush(body)); p.strokePath(path, QPen(QBrush(edge), 1))
+        idle, listening, working = self.mix
+        path, body, edge, glow, shadows = self._body(box)
+        for shadow, brush in shadows:
+            p.fillPath(shadow, brush)
+        if listening:
+            strength = listening * (.16 + .84 * self.wave)
+            for pen, scale in glow:
+                p.setOpacity(strength * scale)
+                p.strokePath(path, pen)
+            p.setOpacity(1)
+        p.fillPath(path, body)
+        p.strokePath(path, edge)
         p.setClipPath(path)
         p.setFont(self.font_)
-        p.setPen(QColor(LIGHT["ink"]))
+        p.setPen(tone("ink"))
+        note = self.c.note or self.c.language_note
         if note:
             self.draw_words(p, box.adjusted(14, 2, -14, -2), note)
-        elif phase == "recording" and self.c.live_text:
-            self.draw_words(p, box.adjusted(44, 2, -17, -2), self.c.live_text, recent=True)
-            self.draw_levels(p, box.left() + 24, mid.y(), self.wave[4:-4], 3.5)
-        elif phase == "idle":
+            return
+        if idle:
+            p.setOpacity(idle)
             meeting = self.c.meeting and self.c.meeting.state == "listening"
-            p.setPen(Qt.NoPen); p.setBrush(QColor(LIGHT["fill" if meeting or self.hover else "track"]))
+            p.setPen(Qt.NoPen); p.setBrush(tone("fill" if meeting or self.hover else "track"))
             width = 6 if meeting or self.hover else 16
             p.drawRoundedRect(QRectF(mid.x() - width / 2, mid.y() - 1.5, width, 3), 1.25, 1.25)
-        elif phase in ("recording", "free"):
-            self.draw_levels(p, mid.x(), mid.y(), self.wave, 4.5)
-            if phase == "free" and self.has_controls():
+        if working:
+            p.setOpacity(working)
+            self.draw_working(p, mid)
+        if listening:
+            p.setOpacity(listening)
+            live = self.live_words and box.width() > 130
+            if live:
+                p.setPen(tone("ink"))
+                self.draw_words(p, box.adjusted(56, 2, -16, -2), self.live_words, recent=True)
+            self.draw_levels(p, box.left() + 29 if live else mid.x(), mid.y(),
+                             40 if live else min(82, box.width() - 14), min(13, box.height() * .40))
+            if self.listening_phase == "free" and self.has_controls():
                 cancel, stop = self.control_rects()
-                p.setBrush(QColor(LIGHT["quiet"])); p.drawEllipse(cancel)
-                p.setBrush(QColor(LIGHT["fill"])); p.drawEllipse(stop)
+                p.setBrush(tone("quiet")); p.drawEllipse(cancel)
+                p.setBrush(tone("fill")); p.drawEllipse(stop)
                 p.setBrush(Qt.white); p.drawRoundedRect(stop.adjusted(7, 7, -7, -7), 1.5, 1.5)
-                p.setPen(QPen(QColor(LIGHT["ink"]), 1.5))
+                p.setPen(QPen(tone("ink"), 1.5))
                 x, y = cancel.center().x(), cancel.center().y()
                 p.drawLine(QPointF(x - 3, y - 3), QPointF(x + 3, y + 3))
                 p.drawLine(QPointF(x - 3, y + 3), QPointF(x + 3, y - 3))
-        elif phase == "working":
-            self.draw_working(p, mid)
+
+    def _body(self, box):
+        from .window import look, tone
+
+        key = (box, look["dark"], self.glass)
+        if self.body_cache and key == self.body_cache[0]:
+            return self.body_cache[1]
+        body = QLinearGradient(box.topLeft(), box.bottomLeft())
+        for position, name, alpha in ((0, "field", 245), (1, "quiet", 225)):
+            colour = tone(name)
+            colour.setAlpha(alpha if self.glass else 255)
+            body.setColorAt(position, colour)
+        edge = QPen(tone("line"), 1)
+        glow = QLinearGradient(box.topLeft(), box.topRight())
+        for position, colour in zip((0, .5, 1), self.wave_colours):
+            glow.setColorAt(position, colour)
+        glow = [(QPen(QBrush(glow), width), strength) for width, strength in ((8, .11), (5, .22), (2, .45))]
+        path = QPainterPath()
+        radius = box.height() / 2 - .5
+        path.addRoundedRect(box, radius, radius)
+        shadows = []
+        for grow, alpha in ((4, 7), (3, 10), (2, 14), (1, 22)):
+            shadow = box.adjusted(-grow, -grow, grow, grow).translated(0, 1)
+            outline = QPainterPath()
+            outline.addRoundedRect(shadow, radius + grow, radius + grow)
+            shadows.append((outline, QBrush(QColor(0, 0, 0, alpha))))
+        self.body_cache = key, (path, QBrush(body), edge, glow, shadows)
+        return self.body_cache[1]
 
     def body_rect(self):
         width, height = self.shape
@@ -1634,24 +1717,32 @@ class Pill(QWidget):
         top = box.center().y() - 11
         return QRectF(box.left() + 6, top, 22, 22), QRectF(box.right() - 28, top, 22, 22)
 
-    def draw_levels(self, painter, x, y, levels, spacing):
+    def draw_levels(self, painter, x, y, width, height):
+        from .window import look
+
         painter.setPen(Qt.NoPen)
-        start = x - (len(levels) - 1) * spacing / 2
-        gradient = QLinearGradient(start, y, 2 * x - start, y)
-        gradient.setColorAt(0, QColor("#0064dc"))
-        gradient.setColorAt(.5, QColor("#7943ba"))
-        gradient.setColorAt(1, QColor("#bc326e"))
-        painter.setBrush(QBrush(gradient))
-        ripple = min(1, 2 * max(self.wave_target)) if self.motion else 0
-        for i, level in enumerate(levels):
-            height = 3 + 21 * level ** .75
-            if ripple:
-                height += 1.5 * ripple * level * cos(tau * (self.frame * 2.5 - i / len(levels)))
-            painter.drawRoundedRect(QRectF(start + i * spacing - 1.5, y - height / 2, 3, height), 1.25, 1.25)
+        amplitude = height * (.10 + .90 * self.wave)
+        left, step = x - width / 2, width / 16
+        for i, (path, brush) in enumerate(zip(self.ribbons, self.wave_brushes[look["dark"]])):
+            phase = i * 2.15 + (self.frame * tau * (.65 + .22 * i) if self.motion else 0.)
+            path.clear()
+            path.moveTo(left, y)
+            # Two edges share a centerline; zero envelope closes both tapered ends.
+            edges = []
+            for j, taper in enumerate(self.envelope):
+                center = y + amplitude * (.78 - i * .08) * taper * cos(phase + j * (.40 + i * .035))
+                half = taper * (1.1 + .12 * amplitude)
+                edges.append((left + j * step, center - half, center + half))
+            for edge, direction in ((1, edges), (2, edges[::-1])):
+                for start, end in zip(direction[1:-1], direction[2:]):
+                    path.quadTo(start[0], start[edge], (start[0] + end[0]) / 2, (start[edge] + end[edge]) / 2)
+                path.lineTo(direction[-1][0], y)
+            path.closeSubpath()
+            painter.fillPath(path, brush)
 
     def draw_working(self, painter, mid):
         painter.setPen(Qt.NoPen)
-        for i, hue in enumerate(("#0064dc", "#7943ba", "#bc326e")):
+        for i, hue in enumerate(self.wave_colours):
             pulse = (1 + cos(tau * (self.frame * 1.4 - i * .18))) / 2 if self.motion else .5
             colour = QColor(hue)
             colour.setAlpha(int(145 + 110 * pulse))
