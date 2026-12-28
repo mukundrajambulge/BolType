@@ -2082,6 +2082,76 @@ class DictationFeatures(unittest.TestCase):
         c.finished.emit.assert_not_called()
 
 
+from unittest.mock import Mock
+
+from boltype import remote
+
+
+class GrammarWhileTalking(unittest.TestCase):
+    ONE = "so we we should meet tomorrow morning and finish the report before the class."
+    TWO = "then we can also check the budget and decide who presents the slides."
+
+    def editor(self, clean=None):
+        return Mock(problem="", clean=Mock(side_effect=clean or (lambda text, wait=1: text.replace("we we", "we").capitalize())))
+
+    def test_only_the_rest_waits(self):
+        e = self.editor(); g = remote.Grammar(e)
+        g.early(self.ONE)  # it may still go on
+        self.assertEqual(g.jobs, {})
+        g.early(self.ONE + " " + self.TWO[:20])
+        g.early(self.ONE + " " + self.TWO)
+        self.assertEqual(list(g.jobs), [self.ONE])
+        g.jobs[self.ONE].result(2)
+        self.assertEqual(g.finish(self.ONE + " " + self.TWO + " Thank you."),
+                         "So we should meet tomorrow morning and finish the report before the class. Then we can also check the budget and decide who presents the slides. Thank you.")
+        self.assertEqual([c[0][0] for c in e.clean.call_args_list], [self.ONE, self.TWO])
+
+    def test_changed_sentence_is_fixed_again(self):
+        g = remote.Grammar(self.editor()); g.early(self.ONE + " And"); g.jobs[self.ONE].result(2)
+        self.assertIn("exam", g.finish(self.ONE.replace("report", "exam")))
+
+    def test_failed_part_is_tried_again_and_then_kept_as_said(self):
+        said = []; e = self.editor()
+        def fails(text, wait=1):
+            e.problem = "the connection ended"
+            return text
+        e.clean.side_effect = fails
+        g = remote.Grammar(e, said.append); g.early(self.ONE + " And"); g.jobs[self.ONE].result(2)
+        self.assertEqual(g.finish(self.ONE), self.ONE)
+        self.assertEqual(e.clean.call_count, 2)
+        self.assertEqual(said, ["grammar skipped: the connection ended"])
+
+    def test_cancelled_asks_nothing(self):
+        e = self.editor(); g = remote.Grammar(e, cancelled=lambda: True); g.early(self.ONE + " And"); g.jobs[self.ONE].result(2)
+        e.clean.assert_not_called()
+
+    def test_whole_dictation(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        e = self.editor(); e.clean_soon = Mock(side_effect=AssertionError("everything at once"))
+        said = iter([self.ONE[:30], self.ONE[31:] + " Then", self.TWO[5:]])
+        s = dict(recorder=Mock(), cancelled=False, mode="en", language=None, texts=[], chunks=[], used_modes=[], edit=None)
+        c = SimpleNamespace(session=s, keys=Mock(typed_since=True), finished=Mock(), last_window=None, style=Mock(return_value=("other", "")),
+                            store=Mock(data=dict(_app.DEFAULTS, grammar=True, screen_names=False, code=False, learn=False, learn_voice=False, fit=False)))
+        c.engine = Mock(editor=e, transcribe=lambda *a: (next(said), "en"))
+        c._piece = lambda *a: _app.Controller._piece(c, *a)
+        errors = []
+        with patch.object(_app, "log", errors.append), patch.object(_app, "diary"), patch.object(_app.win, "target", return_value=(1, "app", None)), \
+                patch.object(_app.win, "type_text", return_value=True) as typed:
+            c._piece(s, np.zeros(RATE)); c._piece(s, np.zeros(RATE))
+            self.assertEqual(len(s["grammar"].jobs), 1)  # corrected while the last sentence is still spoken
+            s["ending"] = True
+            _app.Controller._last(c, s, np.zeros(RATE))
+        self.assertEqual(errors, [])
+        self.assertIn("So we should meet", typed.call_args[0][0])
+        self.assertEqual(e.clean.call_count, 2)
+
+    def test_no_word_is_ever_lost(self):
+        for text in (self.ONE, "Hi.", "Yes. " + self.TWO, " ".join([self.ONE, self.TWO] * 5) + " and then"):
+            g = remote.Grammar(self.editor(lambda t, wait=1: t)); g.early(text)
+            self.assertEqual(g.finish(text), text)
+
+
 class NameGuesses(unittest.TestCase):
     def test_controller_dictation_before_grammar_and_not_voice_editing(self):
         from types import SimpleNamespace

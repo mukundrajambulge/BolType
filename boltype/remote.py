@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 from itertools import groupby
 
@@ -369,13 +370,13 @@ class Editor(Link):
         got = self.ask({"messages": messages + [user(text, heard, name)], "max": 4}, seconds=10 + self.slack, wait=1)  # the caller waits 3 seconds at most; stopping earlier here would cut the connection
         return isinstance(got, str) and got.strip() == "NAME"
 
-    def clean(self, text):
+    def clean(self, text, wait=1):
         """English with its grammar fixed, or the same text if that didn't work out."""
         messages = [{"role": "system", "content": CLEAN}]
         for said, right in SHOWN:
             messages += [{"role": "user", "content": f"<text>{said}</text>"}, {"role": "assistant", "content": right}]
         n = len(_words(text))
-        got = self.ask({"messages": messages + [{"role": "user", "content": f"<text>{text}</text>"}], "max": 60 + 3 * n}, seconds=6 + n / 5 + self.slack, wait=1)  # a long meeting summary may keep it busy
+        got = self.ask({"messages": messages + [{"role": "user", "content": f"<text>{text}</text>"}], "max": 60 + 3 * n}, seconds=6 + n / 5 + self.slack, wait=wait)  # a long meeting summary may keep it busy
         return got if got and only_corrected(text, got) else text
 
     def clean_soon(self, text, note=lambda what: None):
@@ -445,3 +446,64 @@ class Telegram(Link):
             return self.ask({"check": True}, seconds=40)
         finally:
             self.rest()
+
+
+class Grammar:
+    """Fixes the finished sentences of a dictation while you are still talking, so that only the last ones wait at the end.
+    A part is found again by its exact words: one that changed since is simply fixed again."""
+    PART, FEW = 12, 4  # words: enough for the model to see what is meant; fewer than FEW at the end stay as they are
+
+    def __init__(self, editor, note=lambda what: None, cancelled=lambda: False):
+        self.editor, self.note, self.cancelled = editor, note, cancelled
+        self.jobs, self.pool = {}, ThreadPoolExecutor(1, "grammar")
+
+    @classmethod
+    def parts(cls, text):
+        """-> the finished parts, and the sentences after them that don't make a whole part yet"""
+        done, now = [], []
+        for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
+            now.append(sentence)
+            if len(" ".join(now).split()) >= cls.PART:
+                done.append(" ".join(now))
+                now = []
+        return done, " ".join(now)
+
+    def _fix(self, part, wait):
+        """-> (text, what went wrong)"""
+        if self.cancelled():
+            return part, "cancelled"
+        self.editor.problem = ""
+        try:
+            got = self.editor.clean(part, wait)
+        except Exception as e:
+            return part, type(e).__name__
+        return got, self.editor.problem if got == part else ""
+
+    def early(self, text):
+        """text: everything said so far. Its last sentence may still go on."""
+        last = re.split(r"(?<=[.!?])\s+", text.strip())[-1]
+        for part in self.parts(text.strip()[:-len(last)] if last else "")[0]:
+            if part not in self.jobs:
+                self.jobs[part] = self.pool.submit(self._fix, part, 20)
+
+    def finish(self, text):
+        parts, rest = self.parts(text)
+        if len(rest.split()) >= self.FEW or not parts:
+            parts, rest = parts + [rest], ""
+        waiting = [p for p in parts if p not in self.jobs or not self.jobs[p].done() or self.jobs[p].result()[1]]
+        until = time.monotonic() + min(20, 7 + sum(len(p.split()) for p in waiting) / 5)
+        for p in waiting:
+            if p not in self.jobs or self.jobs[p].done():
+                self.jobs[p] = self.pool.submit(self._fix, p, 1)
+        fixed, problem = [], ""
+        for p in parts:
+            try:
+                got, wrong = self.jobs[p].result(timeout=max(0, until - time.monotonic()))
+            except Exception:  # too late, or it failed: the words as they were said
+                got, wrong = p, self.editor.problem or "the server took too long"
+            fixed.append(got)
+            problem = problem or wrong
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        if problem:
+            self.note("grammar skipped: " + problem)
+        return " ".join(fixed + [rest] * bool(rest))

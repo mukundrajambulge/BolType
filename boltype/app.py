@@ -26,7 +26,7 @@ from .core import enter_said, RATE, apply_corrections, code_words, cut_point, em
 from .engine import Engine
 from .learn import Learner, fixes, judge
 from .live import Live
-from .remote import guess_names
+from .remote import Grammar, guess_names
 from .recorder import Microphones, NO_MIC, Recorder
 from .window import (DEFAULT_THEME, GLYPHS, SPACE_4, SPACE_12, SPACE_16,
                      WAVE_TONES, Home, Window, capsule_radius, draw_glyph, font, look, tone)
@@ -810,6 +810,8 @@ class Controller(QObject):
             s["texts"].append(text)
             if "used_modes" in s:
                 s["used_modes"].append(mode)
+            if s.get("recorder") and not s.get("ending"):
+                grammar_early(self, s)
 
     def _end(self):
         s, self.session = self.session, None
@@ -898,7 +900,8 @@ class Controller(QObject):
                 text, enter = "", False
             if d["grammar"] and self.engine.editor and len(text.split()) >= 8 and "\n" not in text \
                     and not re.search(r"[\u0900-\u097F]", "".join(s["texts"])):  # English only: the model spoils mixed text
-                text = self.engine.editor.clean_soon(text, diary)
+                early = s.get("grammar")
+                text = early.finish(text) if early and early.jobs else self.engine.editor.clean_soon(text, diary)
             if retry:
                 profile = s["profile"]
                 window, program, problem = None, profile.get("program", ""), None
@@ -1394,6 +1397,22 @@ def log(e):
             f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "".join(traceback.format_exception(e)) + "\n")
     except OSError:
         pass
+
+
+def grammar_early(self, s):
+    """Has the finished sentences corrected while you are still talking."""
+    try:
+        d, editor = self.store.data, getattr(self.engine, "editor", None)
+        if not d["grammar"] or not editor or s["edit"] or re.search(r"[\u0900-\u097F]", "".join(s["texts"])):
+            return
+        guessing = d["guess_names"] and bool(d["dictionary"])  # the same steps as in _last, or its parts won't be found again
+        text = tidy(join(s["texts"]), d["corrections"], d["dictionary"], d["roman"], d["marks"], d["clean"], d["leave_out"], defer_names=guessing)
+        if text and "\n" not in text:
+            if "grammar" not in s:
+                s["grammar"] = Grammar(editor, diary, lambda: s["cancelled"])
+            s["grammar"].early(text)
+    except Exception as e:
+        log(e)
 
 
 def diary(what):
