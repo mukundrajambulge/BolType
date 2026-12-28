@@ -31,7 +31,7 @@ from .recorder import Microphones, NO_MIC, Recorder
 from .window import DEFAULT_THEME, Home, LIGHT, Window, font
 
 FOLDER = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "BolType")
-MODES = {"auto": "Auto (Hindi, Marathi, English and mixed)", "hi": "Hindi + English", "mr": "Marathi + English", "en": "English only"}
+MODES = {"auto": "Auto (Hindi, Marathi, English and mixed)", "hi": "Hindi + English", "mr": "Marathi + English", "en": "English (still notices Marathi and Hindi)"}
 DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "roman": False, "marks": True, "show_pill": True, "sounds": False, "idle_minutes": 5,
             "keep_history": True, "dictionary": [], "corrections": [], "welcomed": False, "theme": DEFAULT_THEME, "startup_set": False, "pill_at": None, "clean": True, "fit": True, "leave_out": [],
             "styles": {}, "shortcuts": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "guess_names": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": True, "live": True, "summary_language": "English", "notes_kind": "meeting", "paragraphs": True, "guided": False, "quiet": True, "screen_names": True, "code": True,
@@ -895,9 +895,9 @@ class Controller(QObject):
             text, enter = enter_said(text) if d["say_enter"] else (text, False)
             if live and s.get("short"):
                 text, enter = "", False
-            if d["grammar"] and self.engine.editor and self.engine.where == "server" and len(text.split()) >= 8 and "\n" not in text \
+            if d["grammar"] and self.engine.editor and len(text.split()) >= 8 and "\n" not in text \
                     and not re.search(r"[\u0900-\u097F]", "".join(s["texts"])):  # English only: the model spoils mixed text
-                text = self.engine.editor.clean(text)
+                text = self.engine.editor.clean_soon(text, diary)
             if retry:
                 profile = s["profile"]
                 window, program, problem = None, profile.get("program", ""), None

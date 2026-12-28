@@ -897,12 +897,22 @@ def for_chat(text, style):
     return text.lower() if style == "small" else text
 
 
+_GOES_ON = frozenset("""a an the this that these those it its he she we you they my your his her our their me him us them and or but so because if when while where
+what which who how why than then as at by for from in into of on to up out off with without about after before over under is are was were be been am do does did done
+have has had will would can could should may might must not no yes also just only even still again already very too more most much many some any all both each every
+like need want make take give get go going come see say said work use put tell think know look find keep let start stop open close write read right now here there
+one two first last new good well oh okay whatever everything something anything other another same""".split())
+
+
 def join(texts):
     """Pieces cut at a pause: a pause isn't the end of a sentence unless the next piece looks like a new one."""
     out = ""
     for t in filter(None, texts):
         if out.endswith(".") and not re.match(r"[A-Z0-9]", t):
             out = out[:-1]
+        first = re.match(r"[A-Z][a-z]*(?![\w'’-])", t)
+        if first and re.search(r"[\w,]$", out) and first[0].lower() in _GOES_ON:  # every piece begins with a capital
+            t = t[0].lower() + t[1:]
         out += (" " if out else "") + t
     return out
 

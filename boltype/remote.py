@@ -251,6 +251,8 @@ def only_corrected(before, after):
         old, new = a[i:j], b[k:m]
         for source, target in ((old, new), (new, old)):
             for word in source:
+                if source is old and word in b:  # said twice, written once
+                    continue
                 if sum(c.isalpha() for c in word) >= 6 and not any(_similar_word(word, other) for other in target):
                     return False
     new = [w for w in b if w not in a and w[:4] not in {x[:4] for x in a}]
@@ -375,6 +377,19 @@ class Editor(Link):
         n = len(_words(text))
         got = self.ask({"messages": messages + [{"role": "user", "content": f"<text>{text}</text>"}], "max": 60 + 3 * n}, seconds=6 + n / 5 + self.slack, wait=1)  # a long meeting summary may keep it busy
         return got if got and only_corrected(text, got) else text
+
+    def clean_soon(self, text, note=lambda what: None):
+        """clean(), but never makes you wait long: after a break in the line it has to load again, and goes on doing that in the background."""
+        got, self.problem = queue.Queue(), ""
+        threading.Thread(target=lambda: got.put(self.clean(text)), daemon=True, name="clean").start()
+        try:
+            new = got.get(timeout=min(20, 7 + len(text.split()) / 5))
+        except queue.Empty:
+            note("grammar skipped: " + (self.problem or "the server took too long"))
+            return text
+        if new == text and self.problem:
+            note("grammar skipped: " + self.problem)
+        return new
 
     def edit(self, text, order):
         """-> the new text, or None"""

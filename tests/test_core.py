@@ -222,9 +222,9 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(self.live.target([], DEFAULTS), before)
         self.live.hear("my friend press enter")
         self.live.hear("my friend press enter now")
-        self.assertEqual(self.live.target([], DEFAULTS), "Hello, there My friend")
-        self.assertEqual(self.live.target(["hi there"], DEFAULTS), "Hi there My friend")
-        self.assertEqual(self.live.target(["hi there प्रेस"], DEFAULTS), "Hi there My friend")
+        self.assertEqual(self.live.target([], DEFAULTS), "Hello, there my friend")
+        self.assertEqual(self.live.target(["hi there"], DEFAULTS), "Hi there my friend")
+        self.assertEqual(self.live.target(["hi there प्रेस"], DEFAULTS), "Hi there my friend")
 
     def test_goes_on_after_words_it_now_hears_differently(self):
         for raw in ("polix chief said that x", "polix chief said that we x", "the police chief said that we go home x", "the police chief said that we go home now x"):
@@ -554,6 +554,34 @@ class WindowsRenameTests(unittest.TestCase):
         self.assertFalse(win.starts_with_windows())
         win.start_with_windows(True)
         self.assertTrue(win.starts_with_windows())
+
+
+class WrongWordTests(unittest.TestCase):
+    def test_pieces_go_on_in_small_letters(self):
+        self.assertEqual(join(["prepare an application like", "It is taking", "You need to", "Work on the UI"]), "prepare an application like it is taking you need to work on the UI")
+        self.assertEqual(join(["Done.", "It works", "Kaggle is good", "I think", "IT too"]), "Done. It works Kaggle is good I think IT too")
+
+    def test_english_setting_notices_marathi(self):
+        from boltype.engine import Engine
+        e = Engine.__new__(Engine); e.spoken = None
+        for heard, want in (("mr", "mr"), ("en", "en"), ("hi", "hi")):
+            e._here = lambda wav, mode, *a, heard=heard: ("x", heard)
+            self.assertEqual(e.language(np.ones(16000 * 4, np.float32), "en"), want)
+        self.assertEqual(e.language(np.ones(16000, np.float32), "en"), "en")  # too short to tell
+
+    def test_cleanup_never_waits_long_and_says_why(self):
+        from boltype.remote import Editor
+        e, said = Editor("h", "k"), []
+        e.clean = lambda t: "Better."
+        self.assertEqual(e.clean_soon("worse", said.append), "Better."); self.assertEqual(said, [])
+        def broken(t): e.problem = "the connection ended"; return t
+        e.clean = broken
+        self.assertEqual(e.clean_soon("worse", said.append), "worse"); self.assertEqual(said, ["grammar skipped: the connection ended"])
+
+    def test_a_repeated_long_word_may_go(self):
+        from boltype.remote import only_corrected
+        self.assertTrue(only_corrected("after that we will discuss it. discuss", "After that, we will discuss it."))
+        self.assertFalse(only_corrected("after that we will discuss the hospital", "After that, we will discuss the plan."))
 
 
 class SettingsGroupTests(unittest.TestCase):
@@ -1061,7 +1089,7 @@ class Keys(unittest.TestCase):
             failed = 0; process = None
             def transcribe(self, x, l, r): asked.append(len(x)); return "REDACTED" if len(asked) == 1 else "the words"
         e.remote = R(); x = (np.sin(np.arange(48000) / 20) * np.repeat([.01, .3], 24000)).astype(np.float32)
-        self.assertEqual(e.transcribe(x, "en"), ("the words", "en")); self.assertEqual(len(asked), 2)
+        self.assertEqual(e.transcribe(x, "en", "en"), ("the words", "en")); self.assertEqual(len(asked), 2)
     def test_notes_of_a_call(self):
         import tempfile, time
         from boltype import meeting as M
@@ -1884,7 +1912,7 @@ class NameGuesses(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
         from boltype import app
-        editor = Mock(pick=Mock(return_value=True), clean=Mock(side_effect=lambda text: text))
+        editor = Mock(pick=Mock(return_value=True), clean_soon=Mock(side_effect=lambda text, note: text))
         d = dict(app.DEFAULTS, dictionary=["Claude"], learn=False, grammar=True, screen_names=False, paragraphs=False)
         c = SimpleNamespace(engine=SimpleNamespace(editor=editor, where="server"), store=Mock(data=d), _piece=Mock(),
                             _change=Mock(), keys=Mock(), learner=Mock(), style=Mock(return_value=("other", "")),
@@ -1895,7 +1923,7 @@ class NameGuesses(unittest.TestCase):
         with patch.object(app.win, "target", return_value=(1, "notepad.exe", None)), \
                 patch.object(app.win, "type_text", return_value=True) as paste:
             app.Controller._last(c, s, None)
-        editor.clean.assert_called_once_with(text)
+        self.assertEqual(editor.clean_soon.call_args[0][0], text)
         paste.assert_called_once_with(text, "notepad.exe")
         self.assertEqual(c.raw, raw)
         c.learner.watch.assert_called_once_with(text, [("Cloud", "Claude")])

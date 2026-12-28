@@ -75,7 +75,7 @@ class Engine:
 
     @staticmethod
     def needed(mode):
-        return {"auto": ["hi", "mr"], "mr": ["mr"]}.get(mode, ["hi"])
+        return {"hi": ["hi"], "mr": ["mr"]}.get(mode, ["hi", "mr"])
 
     def _model(self, code):
         if code not in self.models:
@@ -144,8 +144,7 @@ class Engine:
         if not self.lock.acquire(blocking=wait):
             return None
         try:
-            want = "en" if mode == "en" else None
-            got = list(self.pool.map(lambda c: decode(self._model(c), wav, want, beams), self.needed(mode)))
+            got = list(self.pool.map(lambda c: decode(self._model(c), wav, None, beams), self.needed(mode)))
             self.used = time.time()
         finally:
             self.lock.release()
@@ -156,11 +155,14 @@ class Engine:
 
     def language(self, wav, mode="auto"):
         """hi, mr or en. The big model has to be told; the small ones are good at hearing it, from a few seconds."""
-        if mode != "auto":
+        if mode == "en" and len(wav) < 2.5 * RATE:
             return mode
+        if mode not in ("auto", "en"):
+            return mode
+        expected = "en" if mode == "en" else self.spoken  # "English" set and Marathi spoken: the big model would write nonsense
         wav = boost(np.asarray(wav[:5 * RATE], np.float32))
         got = self._here(wav, mode, 1)[1]
-        if self.spoken and got != self.spoken:  # people seldom change it: make sure
+        if expected and got != expected:  # people seldom change it: make sure
             got = self._here(wav, mode)[1]
         return got
 
@@ -177,11 +179,11 @@ class Engine:
             slowed = self.fast  # somebody who spoke fast a moment ago still does: slow it down at once instead of asking twice
             sound = slower(wav) if slowed else wav
             ask = lambda which: remote.transcribe(sound, which, False)  # this style has punctuation; the English letters come later, in tidy()
-            if language or mode != "auto" or not self.spoken:
+            guess = "en" if mode == "en" else self.spoken
+            if language or mode not in ("auto", "en") or not guess:
                 language = language or self.language(wav, mode)
                 text = ask(language)
             else:  # the server starts with the language of last time while this PC checks it
-                guess = self.spoken
                 early = self.pool_ask.submit(ask, guess)
                 language = self.language(wav, mode)
                 text = early.result()

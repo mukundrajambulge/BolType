@@ -65,7 +65,7 @@ class Live:
     def mode(self, mode):
         """In auto two models listen, which takes twice as long: only until they have agreed on the language twice."""
         last = self.languages[-2:]
-        return ("mr" if last[0] == "mr" else "hi") if mode == "auto" and len(last) == 2 and last[0] == last[1] else mode
+        return ("mr" if last[0] == "mr" else "hi") if mode in ("auto", "en") and len(last) == 2 and last[0] == last[1] else mode
 
     def cut(self):
         self.pieces.append(" ".join(self.current))
