@@ -2,7 +2,9 @@
 Built with Indic-Transcribe-Flex from Bodhan AI / AI4Bharat (Indic Open Model License v1.0). Base model: Canary-1B-v2 by NVIDIA (CC-BY-4.0).
 
 In:  one line {"n": bytes, "lang": "hi", "roman": false}, then n bytes of 16 kHz 16-bit mono sound.   Out: one line {"text": ...}
-     {"n": bytes, "voices": true}: who speaks when, see voices.py"""
+     {"n": bytes, "voices": true}: who speaks when, see voices.py
+     {"more": key, "at": sample, "scale": loudest, "n": bytes}: a dictation while it is spoken. No answer.
+     {"key": key, "from": sample, "to": sample, "gain": 1.0, "lang": "hi"}: write down that part of it. Out: {"got": is it all here?}, then the text."""
 import fcntl
 import glob
 import json
@@ -47,7 +49,26 @@ def load(style):
         return transcribe_cpp.Model("flex.gguf").session(n_threads=4)
 
 
+def take(n):
+    """Straight from the line: a buffer would hide what has already arrived from select()."""
+    got = bytearray()
+    while len(got) < n:
+        some = os.read(0, n - len(got))
+        if not some:
+            raise SystemExit
+        got += some
+    return bytes(got)
+
+
+def question():
+    line = bytearray()
+    while not line.endswith(b"\n"):
+        line += take(1)
+    return json.loads(line)
+
+
 sessions, voices = {}, None
+KEEP = 120 * 16000  # samples
 
 
 def say(answer):
@@ -55,14 +76,63 @@ def say(answer):
     out.flush()
 
 
+
+def lost(text):
+    return "REDACTED" in text or not any(c.isalnum() for c in text)
+
+
+def write_down(run, sound):
+    """Sometimes the model says "REDACTED", nothing, or one word for ever. Without its first moment, often half a word, the same sound is mostly understood."""
+    text, problem = "", None
+    for start in (0, 4800):
+        try:
+            text = run(sound[start:]).strip()
+            problem = None
+        except Exception as e:
+            if type(e).__name__ != "OutputRepetition":
+                raise
+            problem = e
+            continue
+        if not lost(text) or len(sound) < 9600:
+            break
+    if problem and not text:
+        raise problem
+    return text
+
+
+class Spoken:
+    """The dictation that is being spoken now, in memory only."""
+    key, first, end, parts = None, 0, 0, []
+
+    def more(self, key, at, sound):
+        if key != self.key or at != self.end:
+            self.key, self.first, self.end, self.parts = key, at, at, []
+        self.parts.append(sound)
+        self.end += len(sound)
+        while self.end - self.first - len(self.parts[0]) > KEEP:
+            self.first += len(self.parts.pop(0))
+
+    def part(self, key, start, end):
+        if key != self.key or not self.first <= start < end <= self.end:
+            return None
+        return np.concatenate(self.parts)[start - self.first:end - self.first]
+
+
+spoken = Spoken()
 say({"ready": True})
-while select.select([sys.stdin], [], [], 1200)[0]:  # 20 minutes without a question: the connection may be dead, and the memory is needed
-    line = sys.stdin.buffer.readline()
-    if not line:
-        break
+while select.select([0], [], [], 1200)[0]:  # 20 minutes without a question: the connection may be dead, and the memory is needed
     try:
-        ask = json.loads(line)
-        sound = np.frombuffer(sys.stdin.buffer.read(ask["n"]), np.int16).astype(np.float32) / 32768
+        ask = question()
+        sound = np.frombuffer(take(ask["n"]), np.int16).astype(np.float32) / 32768
+        if "more" in ask:
+            spoken.more(ask["more"], ask["at"], sound * ask["scale"])
+            continue
+        if "key" in ask:
+            sound = spoken.part(ask["key"], ask["from"], ask["to"])
+            say({"got": sound is not None})
+            if sound is None:
+                continue
+            sound = np.clip(sound * ask["gain"], -1, 1)
         if ask.get("ack"):  # so the app knows at once whether the line is stuck or the answer just takes time
             say({"got": True})
         if ask.get("voices"):
@@ -74,8 +144,11 @@ while select.select([sys.stdin], [], [], 1200)[0]:  # 20 minutes without a quest
         style, began = "roman" if ask.get("roman") else "mixed", time.time()
         if style not in sessions:
             sessions[style] = load(style)
-        text = sessions[style].run(sound if len(sound) else np.zeros(16000, np.float32), language=ask["lang"]).text.strip()  # no sound: warm up, and keep the model in memory
-        if not len(sound):
+        run = lambda x: sessions[style].run(x, language=ask["lang"]).text
+        if len(sound):
+            text = write_down(run, sound)
+        else:  # warm up, and keep the model in memory
+            run(np.zeros(16000, np.float32))
             text = ""
         say({"text": text, "seconds": round(time.time() - began, 2)})
     except Exception as e:

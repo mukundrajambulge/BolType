@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from shruti_onnx import Shruti
 
-from .core import RATE, boost, is_silent, slower, too_fast
+from .core import RATE, boost, gain, is_silent, slower, too_fast
 from .remote import Editor, Remote, Telegram
 from .voices import Voices
 
@@ -166,10 +166,11 @@ class Engine:
             got = self._here(wav, mode)[1]
         return got
 
-    def transcribe(self, wav, mode="auto", language=None):
-        """-> (text, language)"""
+    def transcribe(self, wav, mode="auto", language=None, sent=None):
+        """-> (text, language). sent: (upload, from, to), if this sound was already sent while it was spoken"""
         if self.silent(wav):
             return "", None
+        place = sent and (*sent, gain(np.asarray(wav, np.float32)))
         wav = boost(np.asarray(wav, np.float32))
         remote = self.remote
         if remote and remote.failed:  # not reachable a moment ago: this PC does it, without waiting, and looks for the server meanwhile
@@ -178,7 +179,8 @@ class Engine:
         elif remote:
             slowed = self.fast  # somebody who spoke fast a moment ago still does: slow it down at once instead of asking twice
             sound = slower(wav) if slowed else wav
-            ask = lambda which: remote.transcribe(sound, which, False)  # this style has punctuation; the English letters come later, in tidy()
+            whole = {} if slowed or not place else {"place": place}
+            ask = lambda which: remote.transcribe(sound, which, False, **whole)  # this style has punctuation; the English letters come later, in tidy()
             guess = "en" if mode == "en" else self.spoken
             if language or mode not in ("auto", "en") or not guess:
                 language = language or self.language(wav, mode)
@@ -193,11 +195,9 @@ class Engine:
                 self.spoken = language
             if text is not None and _lost(text) and int(self.voices.speech(wav).sum()) >= 5:
                 # sound that begins or ends in the middle of a word sometimes makes the big model say "REDACTED" or nothing
-                for again in (slower(wav), wav[:-RATE // 10]):
-                    text = remote.transcribe(again, language, False) or ""
-                    if not _lost(text):
-                        break
-                else:
+                # the server has already tried it without the first moment, see worker.py
+                text = remote.transcribe(slower(wav), language, False) or ""
+                if _lost(text):
                     text = self._here(wav, mode)[0]
             if text is not None:
                 if len(text.split()) >= 4:

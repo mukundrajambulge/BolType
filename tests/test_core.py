@@ -2152,6 +2152,109 @@ class GrammarWhileTalking(unittest.TestCase):
             self.assertEqual(g.finish(text), text)
 
 
+class SentWhileSpoken(unittest.TestCase):
+    """The real program of the server (without its model) at the other end of the line."""
+    def setUp(self):
+        import ast, io, json
+        self.r = remote.Remote("nobody@nowhere", "key")
+        src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server", "worker.py"), encoding="utf8").read()
+        names = {"np": np}
+        exec(compile(ast.Module([n for n in ast.parse(src).body if getattr(n, "name", "") in ("Spoken", "lost", "write_down") or
+                                 isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "KEEP"], []), "worker", "exec"), names)
+        self.names, self.whole, self.sounds = names, [], []
+
+        def connect():
+            process = Mock(poll=Mock(return_value=None))
+            spoken, buffer, answers = names["Spoken"](), [], []
+
+            def write(raw):
+                line, data = raw.split(b"\n", 1)
+                q = json.loads(line)
+                x = np.frombuffer(data, "<i2").astype(np.float32) / 32768
+                if "more" in q:
+                    return spoken.more(q["more"], q["at"], x * q["scale"])
+                if "key" in q:
+                    x = spoken.part(q["key"], q["from"], q["to"])
+                    answers.append({"got": x is not None})
+                    if x is None:
+                        return
+                    x = x * q["gain"]
+                else:
+                    self.whole.append(len(x))
+                    answers.append({"got": True})
+                self.sounds.append(x)
+                answers.append({"text": "hello"})
+            process.stdin.write = write
+            process.kill = lambda: process.poll.configure_mock(return_value=1)
+            self.r.process, self.r._answer = process, lambda seconds: answers.pop(0)
+        self.connect = connect
+        self.r._connect = lambda: self.r.process and self.r.process.poll() is None or connect()
+        connect()
+        from boltype.recorder import Recorder
+        self.rec = Recorder(lambda v: None)
+        self.rec.fresh = []
+        self.up = remote.Upload(self.r, self.rec)
+        self.x = np.random.default_rng(0).normal(0, .02, 12 * RATE).astype(np.float32)
+
+    def speak(self, a, b):
+        for i in range(int(a * RATE), int(b * RATE), 800):
+            self.rec.block(self.x[i:i + 800, None], 800, None, None)
+
+    def ask(self, a, b):
+        from boltype.core import gain
+        x = self.x[int(a * RATE):int(b * RATE)]
+        self.assertEqual(self.r.transcribe(x * gain(x), "en", False, (self.up, int(a * RATE), int(b * RATE), gain(x))), "hello")
+        self.assertLess(np.abs(self.sounds[-1] - x * gain(x)).max(), 1e-3)  # the same sound either way
+
+    def test_only_the_question_goes_at_the_end(self):
+        self.speak(0, 4); self.up.push(); self.speak(4, 7)
+        self.ask(0, 6); self.ask(6, 7)
+        self.assertEqual(self.whole, [])
+
+    def test_after_a_break_the_piece_goes_whole_and_the_next_one_not(self):
+        self.speak(0, 4); self.up.push(); self.r.process.kill(); self.speak(4, 5)
+        self.ask(0, 5)
+        self.assertEqual(self.whole, [5 * RATE])
+        self.speak(5, 7); self.up.push(); self.speak(7, 8)
+        self.ask(5, 8)
+        self.assertEqual(self.whole, [5 * RATE])
+
+    def test_server_that_lost_it_gets_it_whole(self):
+        self.speak(0, 3); self.up.push(); self.up.key = "other"
+        self.ask(0, 3)
+        self.assertEqual(self.whole, [3 * RATE])
+
+    def test_nothing_is_sent_when_not_allowed(self):
+        self.up.allowed = lambda: False
+        self.speak(0, 3); self.r.process.stdin.write = Mock(side_effect=AssertionError("sent")); self.up.push()
+
+    def test_recorder_knows_the_places(self):
+        self.speak(0, 12)
+        a = self.rec.take(); p = self.rec.place; b = self.rec.take(True); q = self.rec.place
+        self.assertEqual((p[0], p[1], q), (0, len(a), (len(a), 12 * RATE)))
+        np.testing.assert_array_equal(np.concatenate([a, b]), self.x)
+
+    def test_server_tries_again_without_the_first_moment(self):
+        class OutputRepetition(Exception):
+            pass
+        write, x = self.names["write_down"], np.ones(16000, np.float32)
+        for first in ("REDACTED", " ", OutputRepetition()):
+            run = Mock(side_effect=[first, " hello "])
+            self.assertEqual(write(run, x), "hello")
+            self.assertEqual([len(c.args[0]) for c in run.call_args_list], [16000, 11200])
+        run = Mock(return_value="fine")
+        self.assertEqual((write(run, x), run.call_count), ("fine", 1))
+        self.assertRaises(OutputRepetition, write, Mock(side_effect=OutputRepetition()), x)
+        self.assertRaises(MemoryError, write, Mock(side_effect=MemoryError()), x)
+
+    def test_server_keeps_two_minutes(self):
+        s = self.names["Spoken"]()
+        for i in range(150):
+            s.more("k", i * RATE, np.full(RATE, i, np.float32))
+        self.assertIsNone(s.part("k", 0, RATE))
+        self.assertEqual(set(s.part("k", 140 * RATE, 141 * RATE)), {140})
+
+
 class NameGuesses(unittest.TestCase):
     def test_controller_dictation_before_grammar_and_not_voice_editing(self):
         from types import SimpleNamespace

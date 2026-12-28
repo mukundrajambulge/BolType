@@ -57,7 +57,7 @@ Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed
 There is no .exe because Smart App Control in Windows blocks programs without a paid signing certificate.
 
 ## Where speech becomes text
-- **With `server.json`** next to `BolType.py`: sound goes over SSH to your own server, where a bigger model (Indic-Transcribe-Flex) writes the text.
+- **With `server.json`** next to `BolType.py`: sound goes over SSH to your own server while you are still talking (kept there in memory only), where a bigger model (Indic-Transcribe-Flex) writes the text.
   Nothing is stored there, no port is opened, and the worker ends when Lekhani hangs up (after the idle time in the settings). Format: `{"host": "ubuntu@1.2.3.4", "key": "C:/Users/me/.ssh/key"}`.
 - **Without it, or when the server can't be reached:** the two small Shruti models on this PC do it, offline.
 - To keep everything on this PC, choose "Only this laptop" in Settings, or delete `server.json` and restart Lekhani.

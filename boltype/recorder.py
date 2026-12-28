@@ -19,6 +19,7 @@ class Recorder:
         self.signal = self.speech = self.inactive = False
         self.warm, self.failed = False, set()
         self.quiet_frames = 0
+        self.fresh, self.heard, self.taken, self.place = None, 0, 0, (0, 0)  # for sending it while it is spoken, see remote.Upload
 
     def block(self, data, frames, when, status):
         x = data[:, 0].copy()
@@ -30,6 +31,9 @@ class Recorder:
         self.quiet_frames = self.quiet_frames + frames if power and db < -55 else 0
         with self.lock:
             self.parts.append(x)
+            self.heard += len(x)
+            if self.fresh is not None:
+                self.fresh.append(x)
         if db > -90:
             self.noise = max(-75, min(-38, db if db < self.noise else self.noise + 0.05))
             self.on_level(max(0.0, min(1.0, (db - self.noise - 6) / 24)))
@@ -58,7 +62,18 @@ class Recorder:
         if n is None or n < len(x):
             with self.lock:
                 self.parts.insert(0, x if n is None else x[n:])
-        return None if n is None else x[:n]
+        if n is None:
+            return None
+        self.place = self.taken, self.taken + n  # where this piece is in the whole recording
+        self.taken += n
+        return x[:n]
+
+    def unsent(self):
+        """-> (where it begins in the whole recording, sound)"""
+        with self.lock:
+            fresh, self.fresh = self.fresh, []
+            x = np.concatenate(fresh) if fresh else np.zeros(0, np.float32)
+            return self.heard - len(x), x
 
     def peek(self):
         with self.lock:

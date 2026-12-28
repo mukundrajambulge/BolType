@@ -26,7 +26,7 @@ from .core import enter_said, RATE, apply_corrections, code_words, cut_point, em
 from .engine import Engine
 from .learn import Learner, fixes, judge
 from .live import Live
-from .remote import Grammar, guess_names
+from .remote import Grammar, Upload, guess_names
 from .recorder import Microphones, NO_MIC, Recorder
 from .window import (DEFAULT_THEME, GLYPHS, SPACE_4, SPACE_12, SPACE_16,
                      WAVE_TONES, Home, Window, capsule_radius, draw_glyph, font, look, tone)
@@ -608,6 +608,10 @@ class Controller(QObject):
         started = False
         try:
             before = r.name
+            remote = self.engine.remote
+            if remote:
+                r.fresh = []
+                s["upload"] = Upload(remote, r, lambda: self.engine.remote is remote and not s["cancelled"])
             if ready and ready[0] == chosen and (not chosen or chosen == r.name):
                 try:
                     started = self.inputs.start(r)
@@ -617,6 +621,8 @@ class Controller(QObject):
                 self.inputs.close(r)
                 self.inputs.open(r, chosen, refresh=True)
             s["recorder"] = r
+            if remote:
+                s["upload"].start()
             expected = chosen or (before if ready and ready[0] == chosen else "")
             changed = expected and expected != r.name
             missing = (chosen, r.name) if chosen and changed else None
@@ -779,7 +785,7 @@ class Controller(QObject):
         if piece is not None:
             s["asked"] = False
             s["chunks"].append(piece)
-            self.worker.submit(self._piece, s, piece)
+            self.worker.submit(self._piece, s, piece, r.place)
         if time.time() - s["started"] > LONGEST:
             self.keys.reset()
             self.finish()
@@ -792,7 +798,7 @@ class Controller(QObject):
         except Exception as e:
             log(e)
 
-    def _piece(self, s, audio):
+    def _piece(self, s, audio, place=None):
         if not s["cancelled"]:
             mode = s["mode"]
             language, s["language"] = s["language"], None
@@ -800,7 +806,8 @@ class Controller(QObject):
                 language = None
             elif len(audio) < 3 * RATE:  # too short to hear the language in
                 language = language or s.get("before")
-            text, language = self.engine.transcribe(audio, mode, language)
+            sent = {"sent": (s["upload"], *place)} if place and s.get("upload") else {}
+            text, language = self.engine.transcribe(audio, mode, language, **sent)
             if text:
                 s.setdefault("by", []).append(getattr(self.engine, "where", ""))
             if text and len(audio) > len(s.get("voice", ())):
@@ -846,8 +853,12 @@ class Controller(QObject):
         r = s["recorder"]
         if r:
             self.inputs.close(r)
+        if s.get("upload"):
+            s["upload"].stop.set()
         if not s.get("cancelled") or s.get("tap"):
-            self.mic_closed.emit(s, r.take(True) if r else np.zeros(0, np.float32))
+            audio = r.take(True) if r else np.zeros(0, np.float32)
+            s["place"] = r.place if r else None
+            self.mic_closed.emit(s, audio)
         self.inputs_changed.emit()
         self._open_ahead()
 
@@ -874,7 +885,7 @@ class Controller(QObject):
                 with live.lock:
                     if not live.started:
                         live = None
-            self._piece(s, audio)
+            self._piece(s, audio, s.get("place"))
             mode = s.get("mode")
             if any(used != mode for used in s.get("used_modes", ())):
                 for i, (chunk, used) in enumerate(zip(s["chunks"], s["used_modes"])):

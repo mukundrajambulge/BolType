@@ -135,8 +135,12 @@ def empty_reason(audio, short=False):
 
 def boost(x):
     """The models want a normal volume; laptop microphones are often quiet."""
+    return x * gain(x)
+
+
+def gain(x):
     peak = float(np.abs(x).max()) if len(x) else 0
-    return x * min(0.6 / peak, 100) if 0 < peak < 0.6 else x
+    return min(0.6 / peak, 100) if 0 < peak < 0.6 else 1.0
 
 
 # ---- Devanagari in English letters, the way people type it in chats
