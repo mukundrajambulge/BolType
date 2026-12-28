@@ -667,13 +667,13 @@ _ENGLISH = dict(zip(
     "the the that this this is is it and and and to of for for you with we but so on or can will have what what "
     "she he has has has should be need as as as are was not my me how if it's they there then those these when when would could don't just from".split(),
 ))
-_ENGLISH.update({'अ\u200dॅण्ड': 'and', 'फ़ॉर': 'for', 'व्हॉट': 'what'})
+_ENGLISH.update({'अ\u200dॅण्ड': 'and', 'फ़ॉर': 'for', 'व्हॉट': 'what', 'नो': 'no', 'Iट': 'it', 'Iज': 'is'})
 
 _UNSURE = frozenset("ही मी बी सो शी दे दी बट ऑन यू आर देन".split())
 
 
 def english_words(text):
-    """Replace Hindi/Marathi transliterations of English words per clause."""
+    """Replace Hindi/Marathi transliterations of English words per clause, then those in an English stretch of a mixed one."""
     word_re = r"[^\W\d_][\w\u0900-\u097F'\u200d]*(?:-[\w\u0900-\u097F'\u200d]+)*"
     pat = re.compile(_L + "(" + "|".join(sorted(_ENGLISH, key=len, reverse=True)) + ")" + _R)
 
@@ -708,7 +708,28 @@ def english_words(text):
             parts[idx] = pat.sub(repl, clause)
         if clause.strip():
             cap = False
-    return "".join(parts)
+    return _english_stretches("".join(parts), word_re)
+
+
+def _english_stretches(text, word_re):
+    english = lambda w: w.isascii() or w in _ENGLISH
+    out = []
+    for part in re.split(r"([.?!।,;\r\n]+)", text):
+        found = list(re.finditer(word_re, part))
+        words = [m[0] for m in found]
+        for i in range(len(words) - 1, -1, -1):
+            w = words[i]
+            if w not in _ENGLISH:
+                continue
+            before, after = words[max(0, i - 2):i], words[i + 1:i + 3]
+            if w == "बी":  # also a Marathi word: only after a word that needs "be"
+                sure = before and before[-1].lower() in ("should", "would", "could", "can", "will", "must", "to", "शुड", "वुड", "कुड", "कैन", "विल") and after and after[0].isascii()
+            else:
+                sure = w not in _UNSURE and before and after and all(map(english, before + after)) and sum(x.isascii() for x in before + after) >= 3
+            if sure:
+                part = part[:found[i].start()] + _ENGLISH[w] + part[found[i].end():]
+        out.append(part)
+    return "".join(out)
 
 
 def apostrophes(text):

@@ -1218,6 +1218,13 @@ class Text(unittest.TestCase):
         ):
             self.assertEqual(apply_dictionary(names, said), said)
 
+    def test_english_stretch_in_a_mixed_sentence(self):
+        for a, b in (("नहीं हां एवढी तीन Audio there इज no cinematography there इज नो camera angles", "नहीं हां एवढी तीन Audio there is no cinematography there is no camera angles"),
+                     ("हे बघ fair bro Iट should बी automatically done", "हे बघ fair bro it should be automatically done")):
+            self.assertEqual(english_words(a), b)
+        for a in ("मी meeting attend करतो आहे", "आता Google Meet मी use करतो", "ही video बघ", "हे काम मी बी करतो", "मला हा नो entry चा board दिसला"):
+            self.assertEqual(english_words(a), a)
+
     def test_english_in_devanagari(self):
         from boltype.core import english_words as e
         for a, b in (("Also one more thing इज दैट द movement शुड बी like real", "Also one more thing is that the movement should be like real"),
