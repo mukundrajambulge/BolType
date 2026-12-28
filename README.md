@@ -61,7 +61,7 @@ There is no .exe because Smart App Control in Windows blocks programs without a 
   Nothing is stored there, no port is opened, and the worker ends when Lekhani hangs up (after the idle time in the settings). Format: `{"host": "ubuntu@1.2.3.4", "key": "C:/Users/me/.ssh/key"}`.
 - **Without it, or when the server can't be reached:** the two small Shruti models on this PC do it, offline.
 - To keep everything on this PC, choose "Only this laptop" in Settings, or delete `server.json` and restart Lekhani.
-- Server folder `~/boltype-asr`: `worker.py`, `editor.py` and `send.py` (from `server/`), `gemma.gguf`, `llama/`, `flex.gguf`, transcribe.cpp 0.6.0 in `tc/`, Python packages in `venv/`.
+- Server folder `~/boltype-asr`: `worker.py`, `editor.py`, `one.py` and `send.py` (from `server/`), `gemma.gguf`, `llama/`, `flex.gguf`, transcribe.cpp 0.6.0 in `tc/`, Python packages in `venv/`.
 
 ## Code
 | File | What it does |

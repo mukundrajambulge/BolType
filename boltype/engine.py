@@ -171,7 +171,7 @@ class Engine:
         wav = boost(np.asarray(wav, np.float32))
         remote = self.remote
         if remote and remote.failed:  # not reachable a moment ago: this PC does it, without waiting, and looks for the server meanwhile
-            if time.time() - remote.failed > 30 and not remote.lock.locked():
+            if time.time() - remote.failed > remote.PAUSE and not remote.lock.locked():
                 threading.Thread(target=remote.warm, args=(False,), daemon=True).start()
         elif remote:
             slowed = self.fast  # somebody who spoke fast a moment ago still does: slow it down at once instead of asking twice

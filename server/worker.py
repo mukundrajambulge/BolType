@@ -18,6 +18,10 @@ os.environ["TRANSCRIBE_LIBRARY"] = glob.glob(os.path.join(HERE, "tc/*/libtranscr
 out = os.fdopen(os.dup(1), "w", encoding="utf-8")  # the library may print; keep that away from the answers
 os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
 
+from one import alone  # noqa: E402
+
+alone("worker")
+
 import numpy as np  # noqa: E402
 import transcribe_cpp  # noqa: E402
 
@@ -37,6 +41,9 @@ def load(style):
             f.seek(at)
             f.write(struct.pack("<I", code))
         f.flush()
+        f.seek(0)
+        while f.read(1 << 24):  # the library reads the model only while it works: from a slow disk the first words would take half a minute
+            pass
         return transcribe_cpp.Model("flex.gguf").session(n_threads=4)
 
 
@@ -56,6 +63,8 @@ while select.select([sys.stdin], [], [], 1200)[0]:  # 20 minutes without a quest
     try:
         ask = json.loads(line)
         sound = np.frombuffer(sys.stdin.buffer.read(ask["n"]), np.int16).astype(np.float32) / 32768
+        if ask.get("ack"):  # so the app knows at once whether the line is stuck or the answer just takes time
+            say({"got": True})
         if ask.get("voices"):
             if voices is None:
                 from voices import Voices
@@ -65,7 +74,9 @@ while select.select([sys.stdin], [], [], 1200)[0]:  # 20 minutes without a quest
         style, began = "roman" if ask.get("roman") else "mixed", time.time()
         if style not in sessions:
             sessions[style] = load(style)
-        text = sessions[style].run(sound, language=ask["lang"]).text.strip() if len(sound) else ""
+        text = sessions[style].run(sound if len(sound) else np.zeros(16000, np.float32), language=ask["lang"]).text.strip()  # no sound: warm up, and keep the model in memory
+        if not len(sound):
+            text = ""
         say({"text": text, "seconds": round(time.time() - began, 2)})
     except Exception as e:
         say({"error": f"{type(e).__name__}: {e}"})

@@ -460,6 +460,42 @@ class WindowsRenameTests(unittest.TestCase):
         self.assertTrue(win.starts_with_windows())
 
 
+class ServerLinkTests(unittest.TestCase):
+    def test_tag_and_waiting(self):
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from boltype import remote
+        self.assertRegex(remote._tag(), r"^[0-9a-f]{12}$")
+        self.assertTrue(remote.Remote.COMMAND.endswith("worker.py " + remote._tag()))
+        self.assertTrue(remote.Editor.COMMAND.endswith("editor.py " + remote._tag()))
+        r = remote.Remote("nobody@nowhere", "key")
+        r._connect, r._close = Mock(), Mock()
+        r.process = Mock(poll=lambda: None)
+        waits = []
+        r._answer = lambda seconds: waits.append(seconds) or {"text": "hello"}
+        r.warm(False)
+        send, r._send = r._send, Mock()
+        self.assertEqual(r.transcribe(np.zeros(RATE, np.float32), "en", False), "hello")
+        self.assertEqual(waits, [90, 9.0])  # loading may take long, an answer may not
+        # a line that is stuck while writing is hung up, not waited for
+        dead = threading.Event()
+
+        def write(_):
+            if not dead.wait(5):
+                raise AssertionError("waited too long")
+            raise OSError("pipe")
+
+        r.process = Mock(poll=lambda: None, kill=dead.set, stdin=Mock(write=write))
+        with patch.object(remote, "threading", SimpleNamespace(Timer=lambda s, f: threading.Timer(.05, f))), self.assertRaisesRegex(OSError, "stuck"):
+            send({"ack": True}, b"123")
+        r.lock.acquire()
+        r.warm(False)  # busy means it is awake: no queue
+        r.loading = True
+        self.assertIsNone(r.transcribe(np.zeros(RATE, np.float32), "en", False))  # this laptop does it meanwhile
+        self.assertEqual((len(waits), r.failed), (2, 0.0))
+
+
 class FakeMicrophones:
     def __init__(self, names, default=0):
         from types import SimpleNamespace

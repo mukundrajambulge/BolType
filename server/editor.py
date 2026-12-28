@@ -13,8 +13,12 @@ import subprocess
 import sys
 import time
 
+from one import alone
+
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 os.umask(0o077)
+alone("editor")
+os.nice(10)  # speech comes first
 SOCK = os.path.abspath(f"editor-{os.getpid()}.sock")
 
 
@@ -64,6 +68,8 @@ try:
             say({"text": r["choices"][0]["message"]["content"].strip()} if done else {"error": "no complete answer"})
         except Exception as e:
             say({"error": f"{type(e).__name__}: {e}"})
+except KeyboardInterrupt:  # a newer copy takes over
+    pass
 finally:
     model.kill()
     if os.path.exists(SOCK):
