@@ -1,4 +1,4 @@
-import os, sys, unittest
+import os, re, sys, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tempfile
 import numpy as np
@@ -329,6 +329,31 @@ class LiveTests(unittest.TestCase):
         self.assertTrue(self.live.show("hi"))
         self.assertEqual(self.screen, "User: hi")
 
+    def test_click_away_and_back_goes_on(self):
+        self.live.show("hello")
+        good = self.around.side_effect
+        self.around.side_effect = lambda: ("other box", "", [])
+        self.clicked.return_value = True
+        self.assertFalse(self.live.show("hello you", preview=True))
+        self.clicked.return_value = False
+        self.assertFalse(self.live.show("hello you", preview=True))
+        self.assertEqual((self.screen, self.live.broken), ("User: hello", False))
+        self.around.side_effect = good  # clicked back behind the text
+        self.assertTrue(self.live.show("hello you", preview=True))
+        self.front.return_value = 8
+        self.assertFalse(self.live.show("hello you there", preview=True))
+        self.front.return_value = 7
+        self.assertTrue(self.live.show("hello you there"))
+        self.assertEqual(self.screen, "User: hello you there")
+
+    def test_final_text_waits_for_a_slow_app(self):
+        self.live.show("hello")
+        good, late = self.around.side_effect, [None] * 5
+        self.around.side_effect = lambda: late.pop() if late else good()
+        self.clicked.side_effect = lambda: bool(late) and len(late) == 5
+        self.assertTrue(self.live.show("goodbye"))
+        self.assertEqual(self.screen, "User: goodbye")
+
     def test_caret_moved_into_the_text(self):
         self.live.show("hello there")
         self.around.side_effect = lambda: ("User: hello", " there", [])
@@ -529,6 +554,15 @@ class WindowsRenameTests(unittest.TestCase):
         self.assertFalse(win.starts_with_windows())
         win.start_with_windows(True)
         self.assertTrue(win.starts_with_windows())
+
+
+class SettingsGroupTests(unittest.TestCase):
+    def test_every_setting_is_in_one_group_and_back_works(self):
+        import inspect
+        from boltype import window
+        source = inspect.getsource(window.Settings)
+        for key in ("mode", "mic", "live", "say_enter", "quiet", "only_here", "idle_minutes", "theme", "show_pill", "sounds", "key"):
+            self.assertEqual(len(re.findall(rf"""\.(?:check|combo|choices)\((?:.*?, )?"{key}\"""", source)), 1, key)
 
 
 class ServerLinkTests(unittest.TestCase):

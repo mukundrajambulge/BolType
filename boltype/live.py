@@ -37,12 +37,14 @@ def _normal(text):
 
 
 class Live:
+    PATIENCE = 1.5  # seconds
     FEW = 5  # letters or backspaces at a time, so that little goes wrong if a key is pressed meanwhile
 
     def __init__(self, window, front, typed, clicked, around, send, reset, log, note=lambda what: None):
         self.window, self.front, self.typed, self.clicked = window, front, typed, clicked
         self.around, self.send, self.reset, self.log = around, send, reset, log
         self.shown, self.started, self.broken, self.note = "", False, False, note
+        self.unsure = ""  # why the caret may be elsewhere; live words pause until it is seen behind the text again
         self.lock, self.stop, self.done = threading.RLock(), threading.Event(), threading.Event()
         self.pieces, self.current, self.previous, self.languages = [], [], [], []
         self.clicked()
@@ -83,17 +85,31 @@ class Live:
         return None if edges is None or None in edges[:2] else (_normal(edges[0]), _normal(edges[0] + "|" + edges[1]))
 
     def safe(self):
-        """May the text be changed? After a click or a key only if the app shows that the caret is still behind it."""
+        """May the text be changed now? After a click or a key only once the app shows that the caret is still, or again, behind it."""
         if self.broken:
             return False
-        if self.front() != self.window:
-            return self.stopped("another window")
         clicked = self.clicked()
         if self.started and (clicked or self.typed()):
+            self.unsure = "click" if clicked else "key"
+            self.reset(False)
+        if self.front() != self.window:
+            return False
+        if self.started and self.unsure:
             got = self.before()
             if not (self.shown and got and got[0].endswith(_normal(self.shown[-100:]))):
-                return self.stopped("click" if clicked else "key")
-            self.reset(False)
+                return False
+            self.unsure = ""
+        return True
+
+    def ready(self, preview):
+        """Live words just skip a round; the final text gives a slow app, or somebody who comes back, a moment."""
+        until = time.monotonic() + self.PATIENCE
+        while not self.safe():
+            if self.broken or preview:
+                return False
+            if time.monotonic() >= until:
+                return self.stopped("another window" if self.front() != self.window else self.unsure)
+            time.sleep(0.05)
         return True
 
     def left(self):
@@ -120,7 +136,7 @@ class Live:
     def show(self, target, *, preview=False):
         with self.lock:
             try:
-                if not self.safe():
+                if not self.ready(preview):
                     return target == self.shown
                 n = len(commonprefix([self.shown, target]))
                 if n and any(re.match(r"[\u0900-\u097f\u200c\u200d]", s[n:n + 1])
@@ -133,7 +149,7 @@ class Live:
                     first = True
                     while len(self.shown) > n:  # once begun it goes on to the end: half a text helps nobody
                         count = min(self.FEW, len(self.shown) - n)
-                        if not self.safe() or not self._send("", count, preview and first):
+                        if not self.ready(preview and first) or not self._send("", count, preview and first):
                             return False
                         self.shown = self.shown[:-count]
                         if self.shown and (first or len(self.shown) < 60):
@@ -147,7 +163,7 @@ class Live:
                     preview = False
                 for i in range(n, len(target), self.FEW):
                     batch = target[i:i + self.FEW]
-                    if not self.safe() or preview and self.stop.is_set() or not self._send(batch, 0, preview):
+                    if not self.ready(preview) or preview and self.stop.is_set() or not self._send(batch, 0, preview):
                         return False
                     self.shown += batch
                 return True
@@ -163,7 +179,7 @@ class Live:
         sent, until = self.send(text, count), time.monotonic() + 30
         while sent is None and not preview and time.monotonic() < until:  # the final text waits until the key is let go
             time.sleep(0.02)
-            if not self.safe():
+            if not self.ready(False):
                 return False
             sent = self.send(text, count)
         if sent is None:

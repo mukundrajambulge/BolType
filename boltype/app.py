@@ -38,7 +38,7 @@ DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "roman": False, "marks": True, 
             "rewrites": [["Polish", "Improve the wording: clear, correct and natural. Keep the meaning and the language."], ["Shorter", "Make this shorter. Keep every fact."],
                          ["To English", "Translate to natural English."], ["AI prompt", "Turn this into a clear prompt for an AI assistant: the goal, the details, and what the result should look like."]]}
 LONGEST = 600  # seconds, in case the key gets stuck
-MOVED = "You clicked or typed meanwhile. The full text is on Home"
+MOVED = "You clicked elsewhere. The full text is copied: press Ctrl+V"
 
 
 def _typing(text, spaced, edges, d):
@@ -706,7 +706,8 @@ class Controller(QObject):
         seen, began = None, time.monotonic()
         try:
             while not live.stop.wait(0.35):
-                if not live.safe():
+                live.safe()  # notices a click while the mouse is still there
+                if live.broken:
                     return
                 with s["live_audio"]:
                     r, piece, mode = s["recorder"], len(live.pieces), s["mode"]
@@ -720,7 +721,7 @@ class Controller(QObject):
                     if not self.engine.silent(wav) and not live.stop.is_set():
                         got = self.engine.quick(wav, live.mode(mode))
                 with live.lock:
-                    if live.stop.is_set() or not live.safe():
+                    if live.stop.is_set() or live.broken:
                         return
                     with s["live_audio"]:
                         if got is not None and piece == len(live.pieces) and mode == s["mode"]:
@@ -736,7 +737,7 @@ class Controller(QObject):
                             self.live_text = target
                             self.changed.emit()
                         continue
-                    if held or not target and not live.started:
+                    if held or not target and not live.started or not live.safe():
                         continue
                     self.live_text = ""
                     if not live.started:
@@ -1434,14 +1435,8 @@ class Pill(QWidget):
         self.mix_started = self.frame
         self.listening_phase = "recording"
         self.live_words = ""
-        self.ribbons = [QPainterPath() for _ in WAVE_COLOURS]
         self.wave_colours = tuple(map(QColor, WAVE_COLOURS))
-        self.wave_brushes = {
-            dark: [QBrush(QColor(*colour.lighter(140 if dark else 100).getRgb()[:3], 180))
-                   for colour in self.wave_colours]
-            for dark in (False, True)
-        }
-        self.envelope = tuple(max(0., 1 - (i / 8 - 1) ** 2) ** 1.4 for i in range(17))
+        self.glow_level = 0.
         self.body_cache = self.words_cache = None
         self.motion, self.glass = win.animations_enabled(), win.transparency_enabled()
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -1495,7 +1490,7 @@ class Pill(QWidget):
         if not self.motion:
             self.shape = goal
             self.mix = self.mix_target
-            self.wave = self.wave_target
+            self.wave = self.glow_level = self.wave_target
         self.refresh_size()
         if not self.isVisible():
             self.show()
@@ -1512,7 +1507,7 @@ class Pill(QWidget):
         if levels is self.sample:
             return
         if self.sample is None:
-            self.peak = self.noise = self.wave = 0.
+            self.peak = self.noise = self.wave = self.glow_level = 0.
         elapsed = min(.2, max(.04, now - self.sample_time))
         self.sample, self.sample_time = levels, now
         # A low percentile follows steady background noise and ignores syllable peaks.
@@ -1569,8 +1564,11 @@ class Pill(QWidget):
             self.mix = tuple(end + (start - end) * remaining
                              for start, end in zip(self.mix_origin, self.mix_target))
         level = self.wave_target if now - self.sample_time < .25 else 0.
-        speed = .040 if level > self.wave else .250
-        self.wave = level + (self.wave - level) * exp(-elapsed / speed)
+        # Limit catch-up after a stalled frame so resuming still looks smooth.
+        elapsed = min(elapsed, .024)
+        speed = .120 if level > self.wave else .450
+        self.wave += (level - self.wave) * (1 - exp(-elapsed / speed))
+        self.glow_level += (self.wave - self.glow_level) * (1 - exp(-elapsed / .65))
         self.frame = now
         if self.shape == self.target and self.mix == self.mix_target and not listening and self.c.phase != "working":
             self.anim.stop()
@@ -1636,7 +1634,7 @@ class Pill(QWidget):
         for shadow, brush in shadows:
             p.fillPath(shadow, brush)
         if listening:
-            strength = listening * (.16 + .84 * self.wave)
+            strength = listening * (.18 + .42 * self.glow_level)
             for pen, scale in glow:
                 p.setOpacity(strength * scale)
                 p.strokePath(path, pen)
@@ -1666,7 +1664,7 @@ class Pill(QWidget):
                 p.setPen(tone("ink"))
                 self.draw_words(p, box.adjusted(56, 2, -16, -2), self.live_words, recent=True)
             self.draw_levels(p, box.left() + 29 if live else mid.x(), mid.y(),
-                             40 if live else min(82, box.width() - 14), min(13, box.height() * .40))
+                             5 if live else 13, min(22., box.height() * .68))
             if self.listening_phase == "free" and self.has_controls():
                 cancel, stop = self.control_rects()
                 p.setBrush(tone("quiet")); p.drawEllipse(cancel)
@@ -1692,7 +1690,7 @@ class Pill(QWidget):
         glow = QLinearGradient(box.topLeft(), box.topRight())
         for position, colour in zip((0, .5, 1), self.wave_colours):
             glow.setColorAt(position, colour)
-        glow = [(QPen(QBrush(glow), width), strength) for width, strength in ((8, .11), (5, .22), (2, .45))]
+        glow = [(QPen(QBrush(glow), width), strength) for width, strength in ((6, .07), (3, .15))]
         path = QPainterPath()
         radius = box.height() / 2 - .5
         path.addRoundedRect(box, radius, radius)
@@ -1717,28 +1715,25 @@ class Pill(QWidget):
         top = box.center().y() - 11
         return QRectF(box.left() + 6, top, 22, 22), QRectF(box.right() - 28, top, 22, 22)
 
-    def draw_levels(self, painter, x, y, width, height):
+    def bar_heights(self, count, height):
+        breath = (1 + cos(tau * self.frame / 3)) / 2 if self.motion else 0.
+        amplitude = max(0., height - 3) * self.wave + 2.4 * (1 - self.wave) * breath
+        half = count // 2
+        return tuple(3 + amplitude * (.28 + .72 * cos(tau * i / (4 * half)) ** 2)
+                     for i in range(-half, half + 1))
+
+    def draw_levels(self, painter, x, y, count, height):
         from .window import look
 
+        step = 6 if count == 13 else 7
+        left = x - step * (count // 2)
+        gradient = QLinearGradient(left, y, 2 * x - left, y)
+        for position, colour in zip((0, .5, 1), self.wave_colours):
+            gradient.setColorAt(position, colour.lighter(140) if look["dark"] else colour)
         painter.setPen(Qt.NoPen)
-        amplitude = height * (.10 + .90 * self.wave)
-        left, step = x - width / 2, width / 16
-        for i, (path, brush) in enumerate(zip(self.ribbons, self.wave_brushes[look["dark"]])):
-            phase = i * 2.15 + (self.frame * tau * (.65 + .22 * i) if self.motion else 0.)
-            path.clear()
-            path.moveTo(left, y)
-            # Two edges share a centerline; zero envelope closes both tapered ends.
-            edges = []
-            for j, taper in enumerate(self.envelope):
-                center = y + amplitude * (.78 - i * .08) * taper * cos(phase + j * (.40 + i * .035))
-                half = taper * (1.1 + .12 * amplitude)
-                edges.append((left + j * step, center - half, center + half))
-            for edge, direction in ((1, edges), (2, edges[::-1])):
-                for start, end in zip(direction[1:-1], direction[2:]):
-                    path.quadTo(start[0], start[edge], (start[0] + end[0]) / 2, (start[edge] + end[edge]) / 2)
-                path.lineTo(direction[-1][0], y)
-            path.closeSubpath()
-            painter.fillPath(path, brush)
+        painter.setBrush(QBrush(gradient))
+        for i, bar in enumerate(self.bar_heights(count, height)):
+            painter.drawRoundedRect(QRectF(left + i * step - 1.5, y - bar / 2, 3, bar), 1.5, 1.5)
 
     def draw_working(self, painter, mid):
         painter.setPen(Qt.NoPen)
