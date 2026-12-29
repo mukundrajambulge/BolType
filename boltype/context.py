@@ -162,12 +162,12 @@ class Context:
         if self._matches(ticket, window):
             self._jobs.put(("keep", ticket))
 
-    def back(self, ticket, window, tail, timeout=0.6):
+    def back(self, ticket, window, tail, select=False, timeout=0.6):
         """Puts the caret behind `tail` again after a click elsewhere in the same window."""
         if not self._matches(ticket, window):
             return False
         done, box = threading.Event(), []
-        self._jobs.put(("back", ticket, window, tail, done, box))
+        self._jobs.put(("back", ticket, window, tail, done, box, select))
         if not done.wait(timeout):
             done.set()  # too late: it must not move the caret any more
         return bool(box)
@@ -200,7 +200,7 @@ class Context:
                         reader = Reader()
                     if job[0] == "keep":
                         reader.keep(job[1][2])
-                    elif not job[4].is_set() and self._matches(job[1], job[2]) and reader.back(job[1][2], job[3]):
+                    elif not job[4].is_set() and self._matches(job[1], job[2]) and reader.back(job[1][2], job[3], job[6]):
                         job[5].append(True)
                 except Exception as e:
                     self.log(e)

@@ -375,7 +375,7 @@ class LiveTests(unittest.TestCase):
         for target in ("say किरण 😀\n", "say किरण", "say किसन", ""):
             self.assertTrue(self.live.show(target))
             self.assertEqual(self.screen, "User: " + target)
-        self.assertTrue(all(len(text) <= 5 and n <= 5 and not (text and n) for text, n in self.sent))
+        self.assertTrue(all(len(text) <= 20 and n <= 20 and not (text and n) for text, n in self.sent))
         self.assertEqual(sum(n for _, n in self.sent), 3 + 4 + 8)  # "किरण" goes as a whole word
         self.reset.assert_called_once_with(False)
 
@@ -805,7 +805,7 @@ class ServerLinkTests(unittest.TestCase):
         r.warm(False)
         send, r._send = r._send, Mock()
         self.assertEqual(r.transcribe(np.zeros(RATE, np.float32), "en", False), "hello")
-        self.assertEqual(waits, [90, 9.0])  # loading may take long, an answer may not
+        self.assertEqual(waits, [90, 6.5])  # loading may take long, an answer may not
         # a line that is stuck while writing is hung up, not waited for
         dead = threading.Event()
 
@@ -2189,6 +2189,101 @@ class Diary(unittest.TestCase):
             self.assertNotIn("waited", d.call_args[0][0])
 
 
+class NoLongWait(unittest.TestCase):
+    def link(self):
+        r = remote.Remote("nobody@nowhere", "key")
+        r.process = Mock(poll=lambda: None)
+        r._close = Mock()
+        r._connect = Mock()
+        r._send = Mock()
+        return r
+
+    def test_slow_server_is_asked_only_once(self):
+        from unittest.mock import patch
+        r, now = self.link(), [100.0]
+        def answer(seconds):
+            now[0] += seconds
+            raise OSError("the server took too long")
+        r._answer = Mock(side_effect=answer)
+        with patch.object(remote.time, "monotonic", lambda: now[0]):
+            self.assertIsNone(r.transcribe(np.zeros(7 * 16000, np.float32), "mr", False))
+        self.assertEqual(r._answer.call_count, 1)
+        self.assertLess(now[0] - 100, 10)
+        self.assertTrue(r.failed)
+
+    def test_broken_line_is_still_tried_again_at_once(self):
+        r = self.link()
+        r._answer = Mock(side_effect=[OSError("the connection ended"), {"text": "hi"}])
+        self.assertEqual(r.transcribe(np.zeros(16000, np.float32), "en", False), "hi")
+
+    def test_live_words_go_in_small_steps_the_final_text_in_large_ones(self):
+        from boltype.live import Live
+        sent = []
+        live = Live(7, lambda: 7, lambda: False, lambda: False, lambda: None, lambda text, n: sent.append(len(text) or n) or True, Mock(), Mock())
+        live.show("a" * 100, preview=True)
+        self.assertEqual(max(sent), 5)
+        sent.clear()
+        live.show("b" * 100)
+        self.assertEqual((max(sent), sum(sent)), (20, 200))
+
+
+class OnlyWhatDiffers(unittest.TestCase):
+    OLD = "so we should finish the report today and send it to everyone before the evening because they want to read it tonight and tell us"
+
+    def live(self, find=True):
+        from boltype.live import Live
+        self.box, self.sel, self.sent = "Me: ", (4, 4), 0
+        def send(text, n):
+            a, b = self.sel
+            self.sent += max(len(text), n)
+            if n and a == b:
+                a -= n
+            self.box = self.box[:a] + text + self.box[b:]
+            self.sel = (a + len(text),) * 2
+            return True
+        def back(tail, select=False):
+            at = self.box.rfind(tail)
+            if not find or at < 0:
+                return False
+            self.sel = (at if select else at + len(tail), at + len(tail))
+            return True
+        around = lambda: (self.box[:self.sel[0]][-200:], self.box[self.sel[1]:][:200], [])
+        return Live(7, lambda: 7, lambda: False, lambda: False, around, send, lambda v: None, Mock(), Mock(), back)
+
+    def test_changes_rebuild_the_new_text(self):
+        from boltype.live import changes
+        for new in ("", "So " + self.OLD, self.OLD + " soon.", self.OLD.replace("the report ", ""), self.OLD.replace("today", "today, please"), "मी " + self.OLD[3:].replace("evening", "संध्याकाळ")):
+            text = self.OLD
+            for a, b, now in changes(self.OLD, new):
+                self.assertTrue(a < b)
+                text = text[:a] + now + text[b:]
+            self.assertEqual(text, new)
+
+    def test_few_letters_are_written_and_the_text_is_right(self):
+        for new in ("Now " + self.OLD + ".", self.OLD.replace("so we", "We").replace("it to", "that to") + ".", self.OLD.replace("report ", "")):
+            live = self.live()
+            live.show(self.OLD, preview=True)
+            self.sent = 0
+            self.assertTrue(live.show(new))
+            self.assertEqual(self.box, "Me: " + new)
+            self.assertEqual(self.sel, (len(self.box),) * 2)
+            self.assertLess(self.sent, 60)
+
+    def test_a_sentence_said_many_times(self):
+        for old in ((self.OLD + " ") * 6, "yes " * 60):
+            live = self.live()
+            live.show(old.strip(), preview=True)
+            new = "Now " + old.strip().replace("yes yes", "yes, yes", 1) + "."
+            self.assertTrue(live.show(new))
+            self.assertEqual(self.box, "Me: " + new)
+
+    def test_letter_by_letter_if_the_app_cannot_find_it(self):
+        live = self.live(find=False)
+        live.show(self.OLD, preview=True)
+        self.assertTrue(live.show("Now " + self.OLD))
+        self.assertEqual(self.box, "Me: Now " + self.OLD)
+
+
 class SentWhileSpoken(unittest.TestCase):
     """The real program of the server (without its model) at the other end of the line."""
     def setUp(self):
@@ -2360,7 +2455,7 @@ class NameGuesses(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
         from boltype import app
-        editor = Mock(pick=Mock(return_value=True), clean_soon=Mock(side_effect=lambda text, note: text))
+        editor = Mock(pick=Mock(return_value=True), clean_soon=Mock(side_effect=lambda text, note, most=20: text))
         d = dict(app.DEFAULTS, dictionary=["Claude"], learn=False, grammar=True, screen_names=False, paragraphs=False)
         c = SimpleNamespace(engine=SimpleNamespace(editor=editor, where="server"), store=Mock(data=d), _piece=Mock(),
                             _change=Mock(), keys=Mock(), learner=Mock(), style=Mock(return_value=("other", "")),

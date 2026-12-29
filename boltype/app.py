@@ -704,7 +704,7 @@ class Controller(QObject):
         send = lambda text, n: win.type_live(text, n, window)
         s["live"] = live = self.live_before = Live(window, lambda: win.front()[0], lambda: self.keys.typed_since,
                                 win.clicked, around, send, lambda v: setattr(self.keys, "typed_since", v), log, diary,
-                                lambda tail: self.context.back(ticket, window, tail))
+                                lambda tail, select=False: self.context.back(ticket, window, tail, select))
         s["live_keep"] = lambda: self.context.keep(ticket, window)
         s["live_audio"] = threading.Lock()
         s["live_program"] = program
@@ -913,6 +913,7 @@ class Controller(QObject):
             if s["edit"]:
                 return self._change(s)
             raw, retry = join(s["texts"]), s.get("retry", False)
+            s["heard"] = time.monotonic()
             guessing = d["guess_names"] and bool(d["dictionary"])
             text = tidy(raw, d["corrections"], d["dictionary"], d["roman"], d["marks"], d["clean"], d["leave_out"], defer_names=guessing)
             guesses = []
@@ -925,7 +926,8 @@ class Controller(QObject):
             if d["grammar"] and self.engine.editor and len(text.split()) >= 8 and "\n" not in text \
                     and not re.search(r"[\u0900-\u097F]", "".join(s["texts"])):  # English only: the model spoils mixed text
                 early = s.get("grammar")
-                text = early.finish(text) if early and early.jobs else self.engine.editor.clean_soon(text, diary)
+                most = 2 if "laptop" in s.get("by", ())[-1:] else 8  # the line is down: don't wait for it a second time
+                text = early.finish(text, most) if early and early.jobs else self.engine.editor.clean_soon(text, diary, most)
             if retry:
                 profile = s["profile"]
                 window, program, problem = None, profile.get("program", ""), None
@@ -959,7 +961,7 @@ class Controller(QObject):
                 text = for_chat(text, style) if text else ""
                 return self.retried.emit(text, raw, "" if text else empty_reason(s["audio"], s["short"]))
             self.raw = raw
-            typed, fitted = "", False
+            typed, fitted, s["worded"] = "", False, time.monotonic()
             if text:
                 self.store.count(text, s.get("seconds", 0))
                 text = for_chat(text, style)
@@ -1491,7 +1493,8 @@ def note_dictation(c, s, live, problem):
     why = getattr(remote, "problem", "")
     diary(f"dictation {s.get('seconds', 0):.0f} s, microphone {getattr(s.get('recorder'), 'name', '')}, pieces {len(s['by'])}, by the laptop {here}"
           + (f" ({why})" if here and why else "") + (f", {s['redone']} done again by the server" if s.get("redone") else "") + (", live" if live else "")
-          + (f", waited {time.monotonic() - s['stopped']:.1f} s" if "stopped" in s else "") + (f", {problem}" if problem else ""))
+          + (f", waited {time.monotonic() - s['stopped']:.1f} s" if "stopped" in s else "")
+          + (f" (hearing {s['heard'] - s['stopped']:.1f}, wording {s['worded'] - s['heard']:.1f}, writing {time.monotonic() - s['worded']:.1f})" if "stopped" in s and "worded" in s else "") + (f", {problem}" if problem else ""))
     if here and remote and not problem:
         c.said.emit("Your server didn't answer in time, so this text is less accurate")
 

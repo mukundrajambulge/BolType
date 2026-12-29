@@ -104,11 +104,12 @@ class Link:
             self.process.stdin.write(json.dumps(question).encode() + b"\n" + data)
             self.process.stdin.flush()
 
-    def ask(self, question, data=b"", seconds=8, wait=-1, busy=None, sent=None):
+    def ask(self, question, data=b"", seconds=8, wait=-1, busy=None, sent=None, late=None):
         """The text, or None if the server can't be reached; then it isn't tried again for PAUSE seconds.
         wait: how long to queue while it answers something else.
         busy: for meeting requests, whether a dictation needs the connection first.
         A meeting request can wait up to two minutes for its turn.
+        late: after so many seconds there is no second try, because somebody is waiting and this PC can do it.
         sent: asks about sound that is already there -> False if it isn't; then the data goes with the question."""
         attempts, deadline = 2, None
         while True:
@@ -125,6 +126,7 @@ class Link:
                     if deadline is None:
                         deadline = time.monotonic() + 120
                     time.sleep(0.05)
+            began = time.monotonic()
             try:
                 if time.time() - self.failed < self.PAUSE:
                     return None
@@ -146,7 +148,7 @@ class Link:
                     except (OSError, ValueError, KeyError) as e:
                         self.problem = str(e) or type(e).__name__
                         self._close()
-                        attempts = 0 if fresh else attempts - 1
+                        attempts = 0 if fresh or late and time.monotonic() - began > late else attempts - 1
                 else:
                     self.failed = time.time()
                     return None
@@ -166,7 +168,7 @@ class Remote(Link):
         """place: (upload, from, to, gain), if this sound was sent while it was spoken"""
         sound = (np.clip(wav, -1, 1) * 32767).astype("<i2").tobytes()
         sent = place and (lambda: place[0].ask({"lang": language, "roman": roman}, *place[1:]))
-        return self.ask({"n": len(sound), "lang": language, "roman": roman, "ack": True}, sound, 8 + len(wav) / 16000, wait=0.2 if self.loading else 8, sent=sent)
+        return self.ask({"n": len(sound), "lang": language, "roman": roman, "ack": True}, sound, 6 + len(wav) / 32000, wait=0.2 if self.loading else 8, sent=sent, late=5)
 
     def turns(self, wav):
         sound = (np.clip(wav, -1, 1) * 32767).astype("<i2").tobytes()
@@ -452,12 +454,12 @@ class Editor(Link):
         got = self.ask({"messages": messages + [{"role": "user", "content": f"<text>{text}</text>"}], "max": 60 + 3 * n}, seconds=6 + n / 5 + self.slack, wait=wait)  # a long meeting summary may keep it busy
         return got if got and only_corrected(text, got) else text
 
-    def clean_soon(self, text, note=lambda what: None):
+    def clean_soon(self, text, note=lambda what: None, most=20):
         """clean(), but never makes you wait long: after a break in the line it has to load again, and goes on doing that in the background."""
         got, self.problem = queue.Queue(), ""
         threading.Thread(target=lambda: got.put(self.clean(text)), daemon=True, name="clean").start()
         try:
-            new = got.get(timeout=min(20, 7 + len(text.split()) / 5))
+            new = got.get(timeout=min(most, 7 + len(text.split()) / 5))
         except queue.Empty:
             note("grammar skipped: " + (self.problem or "the server took too long"))
             return text
@@ -559,12 +561,12 @@ class Grammar:
             if part not in self.jobs:
                 self.jobs[part] = self.pool.submit(self._fix, part, 20)
 
-    def finish(self, text):
+    def finish(self, text, most=20):
         parts, rest = self.parts(text)
         if len(rest.split()) >= self.FEW or not parts:
             parts, rest = parts + [rest], ""
         waiting = [p for p in parts if p not in self.jobs or not self.jobs[p].done() or self.jobs[p].result()[1]]
-        until = time.monotonic() + min(20, 7 + sum(len(p.split()) for p in waiting) / 5)
+        until = time.monotonic() + min(most, 7 + sum(len(p.split()) for p in waiting) / 5)
         for p in waiting:
             if p not in self.jobs or self.jobs[p].done():
                 self.jobs[p] = self.pool.submit(self._fix, p, 1)

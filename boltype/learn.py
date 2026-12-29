@@ -162,9 +162,9 @@ class Reader:
         finally:
             _release(box)
 
-    def back(self, pid, tail):
-        """Puts the caret behind `tail` in the remembered box, unless the user went on to another text box. -> whether it was tried"""
-        kept, tail = getattr(self, "kept", None), tail.strip()
+    def back(self, pid, tail, select=False):
+        """Puts the caret behind `tail` (or selects it) in the remembered box, unless the user went on to another text box. -> whether it was tried"""
+        kept, tail = getattr(self, "kept", None), tail if select else tail.strip()
         if not kept or not tail:
             return False
         box, pattern, whole, found, name = P(), P(), P(), P(), None
@@ -186,7 +186,8 @@ class Reader:
                 return False
             if not same.value:
                 _call(kept, 3, [])
-            _call(found, 15, [ctypes.c_int, P, ctypes.c_int], 0, found, 1)
+            if not select:
+                _call(found, 15, [ctypes.c_int, P, ctypes.c_int], 0, found, 1)
             _call(found, 16, [])
             return True
         except (OSError, ValueError):

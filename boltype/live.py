@@ -31,6 +31,29 @@ def provisional(raw, d):
     return re.sub(r"[^\u0000-\u1fff\u200c\u200d\u2010-\u2027\u20b9]", "", text)  # no emoji: apps disagree on how many backspaces one takes
 
 
+def changes(old, new):
+    """The parts of `old` that differ from `new`, as (start, end, new text), the last one first. Whole words, and never nothing at all."""
+    a, b = re.findall(r"\s*\S+|\s+$", old), re.findall(r"\s*\S+|\s+$", new)
+    parts = []
+    for what, i, j, k, m in SequenceMatcher(None, a, b, False).get_opcodes():
+        if what == "equal":
+            continue
+        if parts and i - parts[-1][1] < 2:
+            parts[-1][1], parts[-1][3] = j, m
+        else:
+            parts.append([i, j, k, m])
+    out = []
+    for i, j, k, m in reversed(parts):
+        if i == j and i:  # something new: put it in together with the word before it
+            i, k = i - 1, k - 1
+        elif i == j:
+            j, m = j + 1, m + 1
+        start, was, now = len("".join(a[:i])), "".join(a[i:j]), "".join(b[k:m])
+        same = len(was) - len(was.lstrip()) if was[:len(was) - len(was.lstrip())] == now[:len(now) - len(now.lstrip())] else 0
+        out.append((start + same, start + len(was), now[same:]))
+    return out
+
+
 def _normal(text):
     """Chat boxes add invisible characters, and some hide a space at the end."""
     return re.sub(r"[\ufffc\u200b\u2060\ufeff]", "", text.replace("\r\n", "\n").replace("\xa0", " ")).rstrip()
@@ -39,6 +62,8 @@ def _normal(text):
 class Live:
     PATIENCE = 1.5  # seconds
     FEW = 5  # letters or backspaces at a time, so that little goes wrong if a key is pressed meanwhile
+    LONG = 60  # letters: only from here on is it worth looking for the words that differ
+    MANY = 20  # for the final text: nobody should wait ten seconds while a long one is written again
 
     def __init__(self, window, front, typed, clicked, around, send, reset, log, note=lambda what: None, back=None):
         self.window, self.front, self.typed, self.clicked = window, front, typed, clicked
@@ -137,11 +162,71 @@ class Live:
             return 0
         return next((k for k in range(1, min(len(tail) - 3, 30)) if got[0].endswith(tail[:-k])), 0)
 
+    def _wait_for(self, right, seconds=2.0):
+        """Until the app has taken in the last letters."""
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            got = self.around()
+            if got and None not in got[:2] and right(_normal(got[0]), got[1]):
+                return True
+            time.sleep(0.02)
+        return False
+
+    def _touched(self):
+        if self.clicked():
+            self.unsure = "click"
+        return bool(self.unsure) or self.front() != self.window or self.typed()
+
+    def patch(self, target):
+        """Changes only the words that differ: browsers take in about a hundred letters a second, so writing a long text again takes very long.
+        Every place is looked at before it is changed. In doubt it stops, and show() does the rest letter by letter."""
+        old = self.shown
+        n = len(commonprefix([old, target]))
+        if not self.back or len(old) - n < self.LONG:
+            return
+        parts = changes(old, target)
+        if len(parts) > 40 or sum(b - a + len(new) for a, b, new in parts) > (len(old) + len(target) - 2 * n) / 2:
+            return
+        moved = False
+        for start, end, new in parts:
+            whole, first, last = self.shown, start, end
+            while whole.count(whole[first:last]) > 1 and last - first < 120 and (first or last < len(whole)):  # the only place of its kind
+                if first:
+                    first = whole.rfind(" ", 0, first - 1) + 1
+                else:
+                    last = whole.find(" ", last + 1) if " " in whole[last + 1:] else len(whole)
+            was, now = whole[first:last], whole[first:start] + new + whole[end:last]
+            if whole.count(was) > 1:
+                break
+            before, after = _normal(whole[:first])[-60:], _normal(whole[last:last + 40])
+            if "\n" in was + now or not was.strip() or self._touched() or not self.back(was, True):
+                break
+            moved = True
+            if not self._wait_for(lambda left, right: left.endswith(before) and _normal(right).lstrip().startswith(after.lstrip()), 0.5) or self._touched():
+                break
+            if not self._send(now[:self.MANY], 0 if now else 1, False) or \
+                    not all(self._send(now[i:i + self.MANY], 0, False) for i in range(self.MANY, len(now), self.MANY)):
+                break
+            self.shown = whole[:first] + now + whole[last:]
+            behind = _normal(self.shown[:first + len(now)])[-60:]
+            if not self._wait_for(lambda left, right: left.endswith(behind)):
+                break
+        if moved:
+            if not self._touched():
+                self.back(self.shown.rstrip().split("\n")[-1][-40:])
+            if not self._wait_for(lambda left, right: left.endswith(_normal(self.shown[-100:])), 1):
+                self.unsure = self.unsure or "click"  # as after a click: nothing more until the caret is seen behind the text
+
     def show(self, target, *, preview=False):
         with self.lock:
             try:
+                few = self.FEW if preview else self.MANY
                 if not self.ready(preview):
                     return target == self.shown
+                if not preview and self.started and self.shown:
+                    self.patch(target)
+                    if not self.ready(False):
+                        return False
                 n = len(commonprefix([self.shown, target]))
                 if n and any(re.match(r"[\u0900-\u097f\u200c\u200d]", s[n:n + 1])
                              for s in (self.shown, target)) and not self.shown[n - 1].isspace():
@@ -152,7 +237,8 @@ class Live:
                         return self.stopped("caret moved")
                     first = True
                     while len(self.shown) > n:  # once begun it goes on to the end: half a text helps nobody
-                        count = min(self.FEW, len(self.shown) - n)
+                        left = len(self.shown) - n
+                        count = min(left, self.FEW if first or min(left, len(self.shown)) <= 60 else few)  # small steps where swallowed() looks
                         if not self.ready(preview and first) or not self._send("", count, preview and first):
                             return False
                         self.shown = self.shown[:-count]
@@ -165,8 +251,8 @@ class Live:
                     if not target.startswith(self.shown):
                         return self.show(target)
                     preview = False
-                for i in range(n, len(target), self.FEW):
-                    batch = target[i:i + self.FEW]
+                for i in range(n, len(target), few):
+                    batch = target[i:i + few]
                     if not self.ready(preview) or preview and self.stop.is_set() or not self._send(batch, 0, preview):
                         return False
                     self.shown += batch
