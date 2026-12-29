@@ -86,3 +86,5 @@ Tests: `python tests/test_core.py`.
   Terms: [PolyForm Shield License 1.0.0](https://polyformproject.org/licenses/shield/1.0.0). Personal and workplace use is fine; offering a product that competes with SayPill, even a free one, is not.
 - Built with Indic-Transcribe-Flex from Bodhan AI / AI4Bharat (Indic Open Model License v1.0). Base model: Canary-1B-v2 by NVIDIA (CC-BY-4.0). Grammar and editing: Gemma 4 E2B by Google (Apache License 2.0) with [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). Run with [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp).
 - Speech models: [Shruti](https://huggingface.co/udgamlabs/Shruti-ONNX) Hindi and Marathi by Udgam Labs, Apache License 2.0, see `models/NOTICE`.
+
+The window's letters are Mukta by Ek Type (SIL Open Font License 1.1, see `boltype/page/fonts/OFL.txt`).

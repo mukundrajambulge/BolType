@@ -6,8 +6,7 @@
   font-style: normal;
   font-display: swap;
   src: local("Mukta"), local("Mukta Regular"),
-       url("fonts/Mukta-Regular.woff2") format("woff2"),
-       url("fonts/Mukta-400.woff2") format("woff2");
+       url("fonts/Mukta-Regular.ttf") format("truetype");
 }
 
 @font-face {
@@ -16,8 +15,7 @@
   font-style: normal;
   font-display: swap;
   src: local("Mukta SemiBold"), local("Mukta Semi Bold"),
-       url("fonts/Mukta-SemiBold.woff2") format("woff2"),
-       url("fonts/Mukta-600.woff2") format("woff2");
+       url("fonts/Mukta-SemiBold.ttf") format("truetype");
 }
 
 @font-face {
@@ -26,8 +24,7 @@
   font-style: normal;
   font-display: swap;
   src: local("Mukta Bold"),
-       url("fonts/Mukta-Bold.woff2") format("woff2"),
-       url("fonts/Mukta-700.woff2") format("woff2");
+       url("fonts/Mukta-Bold.ttf") format("truetype");
 }
 
 @font-face {
@@ -36,8 +33,7 @@
   font-style: normal;
   font-display: swap;
   src: local("Mukta ExtraBold"), local("Mukta Extra Bold"),
-       url("fonts/Mukta-ExtraBold.woff2") format("woff2"),
-       url("fonts/Mukta-800.woff2") format("woff2");
+       url("fonts/Mukta-ExtraBold.ttf") format("truetype");
 }
 
 :root {
