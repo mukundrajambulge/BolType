@@ -13,6 +13,8 @@ from .loopback import GUID, _call, _release, ole32
 oleaut32 = ctypes.OleDLL("oleaut32")
 oleaut32.SysFreeString.argtypes, oleaut32.SysFreeString.restype = [ctypes.c_void_p], None
 oleaut32.SysStringLen.argtypes, oleaut32.SysStringLen.restype = [ctypes.c_void_p], w.UINT
+alloc = ctypes.WinDLL("oleaut32").SysAllocString  # OleDLL would take the address for an error
+alloc.argtypes, alloc.restype = [w.LPCWSTR], ctypes.c_void_p
 P = ctypes.c_void_p
 WORD = r"[\w\u0900-\u097F]+(?:['’.-][\w\u0900-\u097F]+)*"
 
@@ -144,7 +146,58 @@ class Reader:
             for x in (part, ranges, pattern, box):
                 _release(x)
 
-    def around(self, pid, log=lambda e: None):
+    def keep(self, pid):
+        """Remembers the focused text box, for back()."""
+        box, secret, owner = P(), w.BOOL(), ctypes.c_int()
+        _release(getattr(self, "kept", None))
+        self.kept = None
+        try:
+            _call(self.ui, 8, [P], ctypes.byref(box))
+            _call(box, 35, [P], ctypes.byref(secret))
+            _call(box, 20, [P], ctypes.byref(owner))
+            if not secret.value and owner.value == pid:
+                self.kept, box = box, P()
+        except (OSError, ValueError):
+            pass
+        finally:
+            _release(box)
+
+    def back(self, pid, tail):
+        """Puts the caret behind `tail` in the remembered box, unless the user went on to another text box. -> whether it was tried"""
+        kept, tail = getattr(self, "kept", None), tail.strip()
+        if not kept or not tail:
+            return False
+        box, pattern, whole, found, name = P(), P(), P(), P(), None
+        same, kind, owner = w.BOOL(), ctypes.c_int(), ctypes.c_int()
+        try:
+            _call(self.ui, 8, [P], ctypes.byref(box))
+            _call(box, 20, [P], ctypes.byref(owner))
+            _call(self.ui, 3, [P, P, P], box, kept, ctypes.byref(same))
+            _call(box, 21, [P], ctypes.byref(kind))
+            if owner.value != pid or not same.value and kind.value == 50004:  # an edit box
+                return False
+            _call(kept, 14, [ctypes.c_int, P, P], 10014, ctypes.byref(GUID("32eba289-3583-42c9-9c59-3b6d9a1e9b6a")), ctypes.byref(pattern))
+            if not pattern:
+                return False
+            _call(pattern, 7, [P], ctypes.byref(whole))
+            name = P(alloc(tail))
+            _call(whole, 8, [P, w.BOOL, w.BOOL, P], name, True, False, ctypes.byref(found))
+            if not found:
+                return False
+            if not same.value:
+                _call(kept, 3, [])
+            _call(found, 15, [ctypes.c_int, P, ctypes.c_int], 0, found, 1)
+            _call(found, 16, [])
+            return True
+        except (OSError, ValueError):
+            return False
+        finally:
+            if name:
+                oleaut32.SysFreeString(name)
+            for x in (found, whole, pattern, box):
+                _release(x)
+
+    def around(self, pid, log=lambda e: None, same=False):
         """Up to 200 characters on either side of one caret or selection."""
         box, pattern, ranges, left, right = P(), P(), P(), P(), P()
         secret, owner, length, compared, moved = w.BOOL(), ctypes.c_int(), ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
@@ -154,6 +207,10 @@ class Reader:
             _call(box, 20, [P], ctypes.byref(owner))
             if secret.value or owner.value != pid:
                 return None
+            if same and getattr(self, "kept", None):  # the letters before the caret may belong to another box
+                _call(self.ui, 3, [P, P, P], box, self.kept, ctypes.byref(compared))
+                if not compared.value:
+                    return None
             _call(box, 14, [ctypes.c_int, P, P], 10014, ctypes.byref(GUID("32eba289-3583-42c9-9c59-3b6d9a1e9b6a")), ctypes.byref(pattern))
             if not pattern:
                 return None

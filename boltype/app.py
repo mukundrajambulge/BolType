@@ -700,10 +700,12 @@ class Controller(QObject):
         s["live_pill"] = bool(problem or not window or program in win.TERMINALS or program in win.EDITORS)
         ticket = s.get("context") or self.context.look(False)
         key, before = self.keys.vk, self.live_before
-        around = lambda: self.context.around(ticket, window)
+        around = lambda: self.context.around(ticket, window, same=bool(s["live"].shown))
         send = lambda text, n: win.type_live(text, n, window)
-        live = s["live"] = self.live_before = Live(window, lambda: win.front()[0], lambda: self.keys.typed_since,
-                                win.clicked, around, send, lambda v: setattr(self.keys, "typed_since", v), log, diary)
+        s["live"] = live = self.live_before = Live(window, lambda: win.front()[0], lambda: self.keys.typed_since,
+                                win.clicked, around, send, lambda v: setattr(self.keys, "typed_since", v), log, diary,
+                                lambda tail: self.context.back(ticket, window, tail))
+        s["live_keep"] = lambda: self.context.keep(ticket, window)
         s["live_audio"] = threading.Lock()
         s["live_program"] = program
         threading.Thread(target=self._live, args=(s, live, key, before), daemon=True, name="live").start()
@@ -751,6 +753,7 @@ class Controller(QObject):
                         if win.target() != (live.window, s["live_program"], None):
                             return
                         s["live_edges"] = live.around()
+                        s["live_keep"]()
                         s["live_spaced"] = live.window == self.last_window and not self.keys.typed_since and self.last_text[-1:] != "\n"
                     if not live.stop.is_set():
                         live.show(_typing(target, s["live_spaced"], s["live_edges"], d)[0], preview=True)

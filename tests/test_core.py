@@ -431,6 +431,26 @@ class LiveTests(unittest.TestCase):
         self.assertTrue(self.live.broken)
         self.assertEqual((self.screen, self.sent), (before, sent))
 
+    def test_click_elsewhere_is_put_right_for_the_final_text(self):
+        self.live.show("hello")
+        self.around.side_effect = lambda: ("Another part of the page", "", [])
+        self.clicked.side_effect = [True] + [False] * 200
+        def back(tail):
+            self.assertEqual(tail, "hello")
+            self.around.side_effect = lambda: (self.screen, "", [])
+        self.live.back = Mock(side_effect=back)
+        self.assertFalse(self.live.show("hello there", preview=True))
+        self.live.back.assert_not_called()  # the user may be reading or copying something
+        self.assertTrue(self.live.show("Hello there."))
+        self.assertEqual((self.screen, self.live.broken), ("User: Hello there.", False))
+
+    def test_never_puts_the_caret_back_after_typing_or_in_another_window(self):
+        self.live.show("hello")
+        self.live.back = Mock()
+        self.typed.return_value = True
+        self.blocked()
+        self.live.back.assert_not_called()
+
     def test_normalized_or_unreadable_caret(self):
         for edges in (("User: a\xa0b\r\n", "", []), None, (None, "", [])):
             self.assertTrue(self.live.show("a b\n"))

@@ -148,14 +148,29 @@ class Context:
             return box[0]
         return text
 
-    def around(self, ticket, window, timeout=0.25):
+    def around(self, ticket, window, timeout=0.25, same=False):
         if not self._matches(ticket, window):
             return None
         done, box = threading.Event(), []
-        self._jobs.put(("around", ticket, window, done, box))
+        self._jobs.put(("around", ticket, window, done, box, same))
         if done.wait(timeout) and box and self._matches(ticket, window):
             return box[0]
         done.set()
+
+    def keep(self, ticket, window):
+        """Remembers the text box that is being written in."""
+        if self._matches(ticket, window):
+            self._jobs.put(("keep", ticket))
+
+    def back(self, ticket, window, tail, timeout=0.6):
+        """Puts the caret behind `tail` again after a click elsewhere in the same window."""
+        if not self._matches(ticket, window):
+            return False
+        done, box = threading.Event(), []
+        self._jobs.put(("back", ticket, window, tail, done, box))
+        if not done.wait(timeout):
+            done.set()  # too late: it must not move the caret any more
+        return bool(box)
 
     def nonword(self, text):
         done, box = threading.Event(), []
@@ -178,14 +193,29 @@ class Context:
                 finally:
                     done.set()
                 continue
+            if job[0] in ("keep", "back"):
+                try:
+                    if reader is None:
+                        from .learn import Reader
+                        reader = Reader()
+                    if job[0] == "keep":
+                        reader.keep(job[1][2])
+                    elif not job[4].is_set() and self._matches(job[1], job[2]) and reader.back(job[1][2], job[3]):
+                        job[5].append(True)
+                except Exception as e:
+                    self.log(e)
+                finally:
+                    if job[0] == "back":
+                        job[4].set()
+                continue
             if job[0] == "around":
-                _, ticket, window, done, box = job
+                _, ticket, window, done, box, same = job
                 try:
                     if not done.is_set() and self._matches(ticket, window):
                         if reader is None:
                             from .learn import Reader
                             reader = Reader()
-                        edges = reader.around(ticket[2], self.log)
+                        edges = reader.around(ticket[2], self.log, same)
                         if edges is not None and self._matches(ticket, window):
                             box.append((*edges, list(self._names)))
                 except Exception as e:

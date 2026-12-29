@@ -40,10 +40,11 @@ class Live:
     PATIENCE = 1.5  # seconds
     FEW = 5  # letters or backspaces at a time, so that little goes wrong if a key is pressed meanwhile
 
-    def __init__(self, window, front, typed, clicked, around, send, reset, log, note=lambda what: None):
+    def __init__(self, window, front, typed, clicked, around, send, reset, log, note=lambda what: None, back=None):
         self.window, self.front, self.typed, self.clicked = window, front, typed, clicked
         self.around, self.send, self.reset, self.log = around, send, reset, log
         self.shown, self.started, self.broken, self.note = "", False, False, note
+        self.back = back  # puts the caret behind the text again after a click elsewhere
         self.unsure = ""  # why the caret may be elsewhere; live words pause until it is seen behind the text again
         self.lock, self.stop, self.done = threading.RLock(), threading.Event(), threading.Event()
         self.pieces, self.current, self.previous, self.languages = [], [], [], []
@@ -103,10 +104,13 @@ class Live:
 
     def ready(self, preview):
         """Live words just skip a round; the final text gives a slow app, or somebody who comes back, a moment."""
-        until = time.monotonic() + self.PATIENCE
+        until, tried = time.monotonic() + self.PATIENCE, 0
         while not self.safe():
             if self.broken or preview:
                 return False
+            if self.back and self.unsure == "click" and tried < 2 and self.shown and self.front() == self.window:
+                tried += 1
+                self.back(self.shown.rstrip().split("\n")[-1][-40:])
             if time.monotonic() >= until:
                 return self.stopped("another window" if self.front() != self.window else self.unsure)
             time.sleep(0.05)
