@@ -81,7 +81,8 @@ class View(QWidget):
         self.folder, self.data, self.page = folder, data, page
         self.environment = self.controller = self.web = None
         self.waiting, self.shown = [], None
-        QTimer.singleShot(0, self._start)
+        QTimer.singleShot(0, self, self._start)
+        QTimer.singleShot(30000, self, self._late)
 
     def _start(self):
         try:
@@ -98,6 +99,21 @@ class View(QWidget):
     def _fail(self, e):
         View.log(e)
         self.failed.emit(str(e))
+
+    def _use(self, obj, index, types, *args):
+        """Calls the engine. If it died without telling us, the page is reported as broken once instead of raising an error."""
+        try:
+            _call(obj, index, types, *args)
+            return True
+        except OSError as e:
+            if self.controller:
+                self.controller = self.web = None
+                QTimer.singleShot(0, self, lambda e=e: self._fail(e))
+            return False
+
+    def _late(self):
+        if self.waiting is not None and self.isVisible():
+            self._fail(OSError("the page did not open"))
 
     def _keep(self, pointer):
         obj = P(pointer)
@@ -156,7 +172,7 @@ class View(QWidget):
         if self.waiting is not None:
             self.waiting.append(data)
         elif self.web:
-            _call(self.web, 32, [w.LPCWSTR], json.dumps(data))
+            self._use(self.web, 32, [w.LPCWSTR], json.dumps(data))
 
     def run(self, script, done=lambda text: None):
         """For tests. done gets the result as JSON."""
@@ -165,15 +181,16 @@ class View(QWidget):
     def fit(self):
         if self.controller:
             scale = self.devicePixelRatioF()
-            _call(self.controller, 6, [w.RECT], w.RECT(0, 0, round(self.width() * scale), round(self.height() * scale)))
+            if not self._use(self.controller, 6, [w.RECT], w.RECT(0, 0, round(self.width() * scale), round(self.height() * scale))):
+                return
             visible = self.isVisible()
             if visible != self.shown:
                 self.shown = visible
-                _call(self.controller, 4, [w.BOOL], visible)
+                self._use(self.controller, 4, [w.BOOL], visible)
 
     def moved(self):
         if self.controller:
-            _call(self.controller, 23, [])
+            self._use(self.controller, 23, [])
 
     def resizeEvent(self, _):
         self.fit()
@@ -186,12 +203,15 @@ class View(QWidget):
 
     def focusInEvent(self, _):
         if self.controller:
-            _call(self.controller, 12, [ctypes.c_int], 0)
+            self._use(self.controller, 12, [ctypes.c_int], 0)
 
     def close_engine(self):
         """Frees its memory."""
         if self.controller:
-            _call(self.controller, 24, [])
+            try:
+                _call(self.controller, 24, [])
+            except OSError:
+                pass  # it has died already
             for x in (self.web, self.controller, self.environment):
                 _release(x)
         self.web = self.controller = self.environment = None

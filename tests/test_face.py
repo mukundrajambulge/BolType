@@ -779,5 +779,27 @@ class FaceTests(unittest.TestCase):
             self.assertIs(a.settings, fake_window)
 
 
+class DeadEngine(unittest.TestCase):
+    def test_a_dead_engine_is_reported_once_and_raises_nothing(self):
+        from PySide6.QtWidgets import QApplication
+        from boltype import webview
+        qt = QApplication.instance() or QApplication([])
+        with patch.object(webview, "engine", return_value=None), patch.object(webview.View, "log"):
+            view = webview.View("folder", "data")
+            told = []
+            view.failed.connect(told.append)
+            view._start = lambda: None
+            qt.processEvents()
+            told.clear()
+            view.waiting, view.controller, view.web = None, object(), object()
+            with patch.object(webview, "_call", side_effect=OSError("dead")):
+                view.fit()
+                view.moved()
+                view.send({"state": {}})
+                view.close_engine()
+            qt.processEvents()
+            self.assertEqual(told, ["dead"])
+            view.deleteLater()
+
 if __name__ == "__main__":
     unittest.main()
