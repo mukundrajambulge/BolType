@@ -46,7 +46,7 @@ Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed
 - **First-time guide & calmer Settings:** a 4-step guide runs once on first start (or from Settings > Show the guide), and Shortcuts, Backup and About sit behind "More settings".
 - **Insights:** words per day, speed and time saved. Open it from the side menu or **View Insights** on Home.
 - **What you said:** Copy and Correct are on each Home history row. Open **More** for Copy my exact words (when available), To notes and Delete.
-- **Look:** Light is the default. Settings > Look also offers Dark and Automatic. The window uses Windows acrylic when available.
+- **Look:** full-colour pages with a fan menu; Menu, Speak and Today stay on every page. Settings > Look changes the pill and the small dialogs. The window uses the browser engine that is part of Windows (WebView2) and opens no other page; without it the older window appears.
 - English grammar is fixed by Gemma 4 on your server, sentence by sentence while you are still talking; an answer that is more than a correction is thrown away. Marathi and Hindi stay as spoken.
 - **Styles:** formal in email, casual in chats, your choice at work and elsewhere. The app or website in front decides; other apps can be assigned on the Style page.
 - **Write for me:** click where the text should go, press Ctrl+Alt+W, say what you need ("email to my professor that I am ill") and tap Right Ctrl.
@@ -72,7 +72,10 @@ There is no .exe because Smart App Control in Windows blocks programs without a 
 | `boltype/win.py` | key listener (it only hears about keys afterwards, so it can't block the keyboard), typing into other apps, start with Windows |
 | `boltype/app.py` | pill, tray icon, saved data, dictation flow |
 | `boltype/learn.py` | learning from your corrections |
-| `boltype/window.py` | the window and its pages |
+| `boltype/page/` | the window: one web page |
+| `boltype/face.py` | connects the page to the app |
+| `boltype/webview.py` | shows the page with WebView2 |
+| `boltype/window.py` | the older window (used if WebView2 is missing) and the small dialogs |
 | `boltype/meeting.py`, `boltype/loopback.py` | the note taker, and hearing what the PC plays |
 
 Tests: `python tests/test_core.py`. 

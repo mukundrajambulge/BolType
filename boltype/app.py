@@ -17,7 +17,7 @@ from PySide6.QtCore import QMimeData, QObject, QPoint, QPointF, QRectF, Qt, QTim
 from PySide6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QTextLayout, QTextOption
 from PySide6.QtWidgets import QApplication, QKeySequenceEdit, QMenu, QSystemTrayIcon, QWidget
 
-from . import calls, meeting, win
+from . import calls, meeting, webview, win
 from .context import Context
 from .myvoice import MyVoice
 from .quiet import Quiet
@@ -1888,12 +1888,18 @@ class App:
         self.qt.setWindowIcon(icon())
         self.store = store or Store()
         self.c = Controller(self.store, engine or Engine())
-        self.settings = Window(self.c, MODES)
+        self._swapped = False
+        if webview.engine() is not None and self.store.data.get("old_window") is not True:
+            from .face import Face
+            self.settings = Face(self.c, MODES)
+            self.settings.failed_before_ready.connect(self._fallback_window)
+        else:
+            self.settings = Window(self.c, MODES)
         self.menu = QMenu()
         group = QActionGroup(self.menu)
         for mode, text in MODES.items():
             a = QAction(text, self.menu, checkable=True); group.addAction(a); self.menu.addAction(a)
-            a.triggered.connect(lambda _=False, m=mode: self.settings.mode.setCurrentIndex(list(MODES).index(m)))
+            a.triggered.connect(lambda _=False, m=mode: self.c.set_mode(m))
             a.setData(mode)
         def follow_mode():
             for a in group.actions():
@@ -1919,11 +1925,31 @@ class App:
         self.qt.aboutToQuit.connect(self.c.clear_recording)
         self.qt.aboutToQuit.connect(lambda: self.c.quiet.close(2))
 
+    def _fallback_window(self, reason):
+        if self._swapped:
+            return
+        self._swapped = True
+        log(RuntimeError(f"Face view failed before ready: {reason}"))
+        old = self.settings
+        was_visible = old.isVisible()
+        try:
+            old.system_look_changed.disconnect(self.pill.preferences)
+        except (RuntimeError, TypeError):
+            pass
+        old.shutdown()
+        self.settings = Window(self.c, MODES)
+        self.settings.system_look_changed.connect(self.pill.preferences)
+        if was_visible:
+            self.open_settings()
+
     def _listening(self):
         return self.c.meeting and self.c.meeting.state == "listening"
 
     def _meeting(self):
-        self.settings.pages["Meetings"].toggle()
+        if hasattr(self.settings, "toggle_meeting"):
+            self.settings.toggle_meeting()
+        else:
+            self.settings.pages["Meetings"].toggle()
         self.settings.go("Meetings")
         self.open_settings()
 
