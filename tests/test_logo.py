@@ -24,12 +24,17 @@ class Logo(unittest.TestCase):
             with open(logo, "wb") as f:
                 f.write(b"new")
             with patch.object(app, "LOGO", logo), patch.object(win, "shortcuts", return_value=["a.lnk"]), \
-                    patch.object(win, "name_shortcut", side_effect=[True, False]), patch.object(win, "icons_changed") as told:
+                    patch.object(win, "name_shortcut", side_effect=[True, False, False]), patch.object(win, "icons_changed") as told, \
+                    patch.object(win, "picture_shortcuts") as pointed:
                 app.show_logo()
                 app.show_logo()
-            told.assert_called_once()
-            with open(os.path.join(folder, "BolType.ico"), "rb") as f:
-                self.assertEqual(f.read(), b"new")
+                told.assert_called_once()
+                with open(logo, "wb") as f:
+                    f.write(b"another")
+                app.show_logo()
+            self.assertEqual((told.call_count, pointed.call_count), (2, 2))
+            left = [n for n in os.listdir(folder) if n.endswith(".ico")]
+            self.assertEqual([os.path.join(folder, n) for n in left], [pointed.call_args[0][1]])
 
 
 if __name__ == "__main__":

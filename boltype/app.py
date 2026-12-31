@@ -3,7 +3,9 @@ import datetime
 import json
 import os
 import re
+import subprocess
 import sys
+import zlib
 import threading
 import time
 import traceback
@@ -2285,22 +2287,26 @@ def migrate_windows_names(store, fresh):
 
 
 def show_logo():
-    """The shortcuts show BolType.ico next to BolType.py. When the logo is a new one, Windows is told to draw it again."""
+    """Windows remembers pictures by file name. So every logo gets a name of its own, and the shortcuts are pointed to it."""
     try:
-        old = os.path.join(os.path.dirname(os.path.dirname(LOGO)), "BolType.ico")
+        folder = os.path.dirname(os.path.dirname(LOGO))
         with open(LOGO, "rb") as f:
             logo = f.read()
-        same = False
-        if os.path.exists(old):
-            with open(old, "rb") as f:
-                same = f.read() == logo
-        if not same:
-            with open(old, "wb") as f:
+        new = os.path.join(folder, f"Lekhani-{zlib.crc32(logo):08x}.ico")
+        links = win.shortcuts()
+        if not os.path.exists(new):
+            with open(new, "wb") as f:
                 f.write(logo)
-        named = [win.name_shortcut(path) for path in win.shortcuts()]
-        if not same or any(named):
+            win.picture_shortcuts(links, new)
+            for name in os.listdir(folder):
+                if re.fullmatch(r"Lekhani-[0-9a-f]{8}\.ico", name) and name != os.path.basename(new):
+                    os.remove(os.path.join(folder, name))
+            changed = True
+        else:
+            changed = False
+        if any([win.name_shortcut(path) for path in links]) or changed:
             win.icons_changed()
-    except OSError as e:
+    except (OSError, subprocess.SubprocessError) as e:
         log(e)
 
 

@@ -606,6 +606,13 @@ def shortcuts():
     return found
 
 
+def picture_shortcuts(paths, picture):
+    script = ("$ErrorActionPreference='Stop'; $s=New-Object -ComObject WScript.Shell; foreach($p in ($env:BT_LINKS | ConvertFrom-Json)){"
+              "$l=$s.CreateShortcut($p); $l.IconLocation=$env:BT_PICTURE+',0'; $l.Save()}")
+    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], timeout=20, creationflags=0x08000000, check=True,
+                   capture_output=True, env={**os.environ, "BT_LINKS": json.dumps(paths), "BT_PICTURE": picture})
+
+
 def icons_changed():
     ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
 
@@ -938,7 +945,7 @@ def migrate_shortcut(shell_folder):
         raise FileExistsError("The Lekhani shortcut points to a different program")
 
 
-VERSION = "60"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "61"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]
