@@ -1,6 +1,7 @@
 """Speech to text with the Shruti models (Udgam Labs, Apache-2.0): one for Hindi+English, one for Marathi+English."""
 import gc
 import os
+import queue
 import re
 import sys
 import threading
@@ -130,7 +131,7 @@ class Engine:
         now = time.time()
         remote, ed = self.remote, self.editor
         gone = lambda link: link and (not link.process or link.process.poll() is not None)
-        if remote and now - remote.failed > 60 and now - self.pinged > (30 if gone(remote) or editor and gone(ed) else 480):
+        if remote and now - remote.failed > 15 and now - self.pinged > (10 if gone(remote) or editor and gone(ed) else 480):
             self.pinged = now
             threading.Thread(target=self._ping, args=(remote, editor and ed, now), daemon=True).start()
 
@@ -166,8 +167,27 @@ class Engine:
             got = self._here(wav, mode)[1]
         return got
 
-    def transcribe(self, wav, mode="auto", language=None, sent=None):
-        """-> (text, language). sent: (upload, from, to), if this sound was already sent while it was spoken"""
+    @staticmethod
+    def _until(ask, until):
+        """ask(), or None once until() is over. An answer that comes later is thrown away."""
+        got = queue.Queue()
+
+        def run():
+            try:
+                got.put(ask())
+            except Exception:
+                got.put(None)
+        threading.Thread(target=run, daemon=True, name="ask in time").start()
+        while True:
+            try:
+                return got.get(timeout=0.05)
+            except queue.Empty:
+                if until() is not None and time.monotonic() > until():
+                    return None
+
+    def transcribe(self, wav, mode="auto", language=None, sent=None, until=lambda: None):
+        """-> (text, language). sent: (upload, from, to), if this sound was already sent while it was spoken
+        until: gives the moment from which nobody waits for the server any more, or None; this PC does it then"""
         if self.silent(wav):
             return "", None
         place = sent and (*sent, gain(np.asarray(wav, np.float32)))
@@ -180,7 +200,8 @@ class Engine:
             slowed = self.fast  # somebody who spoke fast a moment ago still does: slow it down at once instead of asking twice
             sound = slower(wav) if slowed else wav
             whole = {} if slowed or not place else {"place": place}
-            ask = lambda which: remote.transcribe(sound, which, False, **whole)  # this style has punctuation; the English letters come later, in tidy()
+            late = lambda: until() is not None and time.monotonic() > until()
+            ask = lambda which: self._until(lambda: remote.transcribe(sound, which, False, **whole), until)  # this style has punctuation; the English letters come later, in tidy()
             guess = "en" if mode == "en" else self.spoken
             if language or mode not in ("auto", "en") or not guess:
                 language = language or self.language(wav, mode)
@@ -193,7 +214,7 @@ class Engine:
                     text = ask(language)
             if mode == "auto":
                 self.spoken = language
-            if text is not None and _lost(text) and int(self.voices.speech(wav).sum()) >= 5:
+            if text is not None and _lost(text) and not late() and int(self.voices.speech(wav).sum()) >= 5:
                 # sound that begins or ends in the middle of a word sometimes makes the big model say "REDACTED" or nothing
                 # the server has already tried it without the first moment, see worker.py
                 text = remote.transcribe(slower(wav), language, False) or ""
@@ -202,7 +223,7 @@ class Engine:
             if text is not None:
                 if len(text.split()) >= 4:
                     self.fast = too_fast(wav, text)
-                if self.fast and not slowed:
+                if self.fast and not slowed and not late():
                     text = remote.transcribe(slower(wav), language, False) or text
                 self.where, self.used = "server", time.time()
                 return text, language

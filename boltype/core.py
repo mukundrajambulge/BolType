@@ -633,7 +633,7 @@ def code_words(text, known=()):
                         i += 1
                 text = "".join(out) + text[pos:]
     return text
-_NOISE = r"[Uu]+h+m*|[Uu]+m+|[Ee]rm+|[Ee]r|[Hh]m+|[Mm]m+|[Aa]+h+|अं+|अँ|आं|अम+्?म*|उम्म+|उम|उह|हम्म+|ह्म्म*|ऊं|एं|अ(?!\s+[\u0905-\u0939]" + _R + ")"
+_NOISE = r"[Uu]+h+m*|[Uu]+m+|[Ee]rm+|[Ee]r|[Hh]m+|[Mm]m+|[Aa]+h+|अह+|अं+|अँ|आं|अम+्?म*|उम्म+|उम|उह|हम्म+|ह्म्म*|ऊं|एं|अ(?!\s+[\u0905-\u0939]" + _R + ")"
 _STUTTER = ("I|the|The|a|my|My|we|We|and|And|to|is|it|It|he|He|she|She|they|They|of|in|for|with|but|But|so|So|you|You|"
             "मी|मैं|मला|आणि|और|पण|तर|की|कि|है|आहे|आपण|हम|मुझे|तुला|लेकिन|मतलब|म्हणजे")
 
@@ -712,7 +712,39 @@ def english_words(text):
             parts[idx] = pat.sub(repl, clause)
         if clause.strip():
             cap = False
-    return _english_stretches("".join(parts), word_re)
+    return _english_runs(_english_stretches("".join(parts), word_re), word_re)
+
+
+_ALSO_ENGLISH = {**_ENGLISH, "देयर": "there", "देर": "there", "आई": "I", "लाइक": "like", "सम": "some", "मोर": "more", "एवरी": "every"}
+_ONLY_IN_RUNS = frozenset("आई देर मोर सम ही शी दी बी".split())  # on their own they are mostly Marathi or Hindi words
+_BEFORE_ME = frozenset("tell give let show send ask help for to with from".split())
+
+
+def _english_runs(text, word_re):
+    """What is still left in an almost completely English clause: two or more such words together, or one that nobody can take for another."""
+    out = []
+    for part in re.split(r"([.?!।,;\r\n]+)", text):
+        found = list(re.finditer(word_re, part))
+        words = [m[0] for m in found]
+        if len(words) >= 6 and sum(w.isascii() for w in words) >= 0.7 * len(words):
+            i, runs = 0, []
+            while i < len(words):
+                j = i
+                while j < len(words) and words[j] in _ALSO_ENGLISH:
+                    j += 1
+                if j > i:
+                    runs.append((i, j))
+                i = max(j, i + 1)
+            for i, j in reversed(runs):
+                before, after = words[max(0, i - 3):i], words[j:j + 3]
+                if not all(w.isascii() for w in before[-2:] + after[:2]) or sum(w.isascii() for w in before + after) < 4:
+                    continue
+                if j - i == 1 and (words[i] in _ONLY_IN_RUNS or words[i] == "मी" and (not before or before[-1].lower() not in _BEFORE_ME)):
+                    continue
+                for k in range(j - 1, i - 1, -1):
+                    part = part[:found[k].start()] + _ALSO_ENGLISH[words[k]] + part[found[k].end():]
+        out.append(part)
+    return "".join(out)
 
 
 def _english_stretches(text, word_re):

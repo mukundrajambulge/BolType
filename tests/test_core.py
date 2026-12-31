@@ -1941,6 +1941,7 @@ class DictationFeatures(unittest.TestCase):
             k = win.KeyListener.__new__(win.KeyListener)
             k.vk, k.on_action, k.machine, k.lock = trigger, actions.append, KeyMachine(), RLock()
             k.mods, k.language_key = set(), win.parse_shortcut(shortcut)
+            k.held_mods, k._capture, k._ignore_until_up, k._pair_active = set(), None, set(), False
             k.language_down, k.stop_on_release, k.typed_since = None, False, False
             for at, vk, down in events:
                 with patch.object(win.time, "monotonic", return_value=at):
@@ -2153,7 +2154,7 @@ class GrammarWhileTalking(unittest.TestCase):
         s = dict(recorder=Mock(), cancelled=False, mode="en", language=None, texts=[], chunks=[], used_modes=[], edit=None)
         c = SimpleNamespace(session=s, keys=Mock(typed_since=True), finished=Mock(), last_window=None, style=Mock(return_value=("other", "")),
                             store=Mock(data=dict(_app.DEFAULTS, grammar=True, screen_names=False, code=False, learn=False, learn_voice=False, fit=False)))
-        c.engine = Mock(editor=e, transcribe=lambda *a: (next(said), "en"))
+        c.engine = Mock(editor=e, transcribe=lambda *a, **k: (next(said), "en"))
         c._piece = lambda *a: _app.Controller._piece(c, *a)
         errors = []
         with patch.object(_app, "log", errors.append), patch.object(_app, "diary"), patch.object(_app.win, "target", return_value=(1, "app", None)), \
@@ -2170,6 +2171,50 @@ class GrammarWhileTalking(unittest.TestCase):
         for text in (self.ONE, "Hi.", "Yes. " + self.TWO, " ".join([self.ONE, self.TWO] * 5) + " and then"):
             g = remote.Grammar(self.editor(lambda t, wait=1: t)); g.early(text)
             self.assertEqual(g.finish(text), text)
+
+
+class ShortWait(unittest.TestCase):
+    ONE = GrammarWhileTalking.ONE
+
+    def test_grammar_that_would_be_late_is_not_waited_for(self):
+        e = Mock(problem="", clean=Mock(side_effect=lambda text, wait=1: text.upper())); g = remote.Grammar(e)
+        began = time.monotonic()
+        self.assertEqual(g.finish(self.ONE, 0), self.ONE)
+        self.assertLess(time.monotonic() - began, 0.3)
+        e.clean.assert_not_called()
+
+    def test_server_answer_that_comes_too_late(self):
+        from boltype.engine import Engine
+        stop = time.monotonic() + 0.2
+        self.assertIsNone(Engine._until(lambda: time.sleep(2) or "late", lambda: stop))
+        self.assertEqual(Engine._until(lambda: "soon", lambda: None), "soon")
+        self.assertIsNone(Engine._until(lambda: 1 / 0, lambda: None))
+
+    def together(self, got, seconds=1, by="server"):
+        s = dict(before_last=(np.zeros(6 * RATE), (0, 6 * RATE), "en", "auto", "we should meet to"), place=(6 * RATE, 7 * RATE), by=[by], upload="up",
+                 used_modes=["auto"], mode="auto", texts=["we should meet to"], stopped=time.monotonic())
+        c = Mock(); c.engine.silent.return_value = False; c.engine.where = "server"; c.engine.transcribe.return_value = (got, "en")
+        return _app.last_together(c, s, np.zeros(int(seconds * RATE))), s["texts"], c.engine.transcribe
+
+    def test_a_short_last_piece_is_heard_with_the_one_before(self):
+        done, texts, ask = self.together("We should meet tomorrow.")
+        self.assertEqual((done, texts), (True, ["We should meet tomorrow.", ""]))
+        self.assertEqual(ask.call_args.kwargs["sent"], ("up", 0, 7 * RATE))
+        self.assertEqual(self.together("We")[:2], (False, ["we should meet to"]))  # words would be lost
+        for other in (dict(seconds=4), dict(by="laptop")):
+            done, texts, ask = self.together("We should meet tomorrow.", **other)
+            self.assertFalse(done or ask.called)
+
+
+class EnglishLeftOver(unittest.TestCase):
+    def test_english_words_in_marathi_letters(self):
+        for said, right in (("and in the notes दे आर looking very bold", "and in the notes they are looking very bold"),
+                            ("which type of menu will बी देयर with animation", "which type of menu will be there with animation"),
+                            ("exactly tell मी what is wrong with this", "exactly tell me what is wrong with this"),
+                            ("it takes a bit of time to अह see the text", "it takes a bit of time to see the text")):
+            self.assertEqual(tidy(said, marks=False)[1:], right[1:])
+        for same in ("आई ने मला laptop दिला आणि मग मी office ला गेलो", "मी laptop open केला and then I went home", "please call my आई before the meeting starts today"):
+            self.assertEqual(tidy(same, marks=False)[1:], same[1:])
 
 
 class Diary(unittest.TestCase):
@@ -2455,7 +2500,7 @@ class NameGuesses(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
         from boltype import app
-        editor = Mock(pick=Mock(return_value=True), clean_soon=Mock(side_effect=lambda text, note, most=20: text))
+        editor = Mock(problem="", pick=Mock(return_value=True), clean=Mock(side_effect=lambda text, wait=1: text))
         d = dict(app.DEFAULTS, dictionary=["Claude"], learn=False, grammar=True, screen_names=False, paragraphs=False)
         c = SimpleNamespace(engine=SimpleNamespace(editor=editor, where="server"), store=Mock(data=d), _piece=Mock(),
                             _change=Mock(), keys=Mock(), learner=Mock(), style=Mock(return_value=("other", "")),
@@ -2466,7 +2511,7 @@ class NameGuesses(unittest.TestCase):
         with patch.object(app.win, "target", return_value=(1, "notepad.exe", None)), \
                 patch.object(app.win, "type_text", return_value=True) as paste:
             app.Controller._last(c, s, None)
-        self.assertEqual(editor.clean_soon.call_args[0][0], text)
+        self.assertEqual(editor.clean.call_args[0][0], text)
         paste.assert_called_once_with(text, "notepad.exe")
         self.assertEqual(c.raw, raw)
         c.learner.watch.assert_called_once_with(text, [("Cloud", "Claude")])

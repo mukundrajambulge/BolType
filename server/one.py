@@ -6,6 +6,12 @@ import sys
 import time
 
 
+def speaking():
+    """The file the worker of this computer locks while it writes down speech."""
+    tag = sys.argv[1] if len(sys.argv) > 1 else ""
+    return f"speaking-{tag if tag.isalnum() else 'all'}.lock"
+
+
 def alone(name):
     """Ends the copy that the same computer started before. Without a tag (older versions of the app) nothing happens."""
     tag = sys.argv[1] if len(sys.argv) > 1 else ""

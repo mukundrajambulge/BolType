@@ -67,6 +67,7 @@
     version: '',
     place: '',
     key: '',
+    recordingKey: false,
     history: [],
     keepHistory: true,
     today: '',
@@ -3563,6 +3564,13 @@
       if (s.key) keySel.value = s.key;
     }
 
+    const recBtn = $('btnRecordKey');
+    const recording = !!state.recordingKey;
+    if (recBtn.classList.contains('is-recording') && !recording) keyRecordedAt = performance.now();
+    recBtn.textContent = recording ? 'Press it now (Esc stops)' : 'Press a key...';
+    recBtn.setAttribute('aria-pressed', String(recording));
+    recBtn.classList.toggle('is-recording', recording);
+
     const scList = $('shortcutsList');
     if (!scList.contains(document.activeElement)) {
       clearEl(scList);
@@ -3718,6 +3726,22 @@
   $('swSounds').addEventListener('click', () => act('set', { name: 'sounds', value: !state.settings.sounds }));
   $('swStartup').addEventListener('click', () => act('startup', { on: !state.settings.startup }));
   $('setKeySelect').addEventListener('change', (e) => act('set', { name: 'key', value: e.target.value }));
+  $('btnRecordKey').addEventListener('click', () => {
+    if (state.recordingKey) act('recordKeyStop');
+    else act('recordKey');
+  });
+
+  let keyRecordedAt = -1000;
+  function blockMouseDuringKeyRecord(e) {
+    if (!state.recordingKey) return;
+    if (e.button === 1 || e.button === 3 || e.button === 4) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
+  window.addEventListener('mousedown', blockMouseDuringKeyRecord, true);
+  window.addEventListener('mouseup', blockMouseDuringKeyRecord, true);
+  window.addEventListener('auxclick', blockMouseDuringKeyRecord, true);
   $('btnDriveConnect').addEventListener('click', () => act('driveSetup'));
   $('btnSettingsGoMeetings').addEventListener('click', () => goToPage(PAGE_ID_TO_IDX.meetings));
   $('swSettingsAutoMeeting').addEventListener('click', () => {
@@ -3778,6 +3802,10 @@
   // ---------------- ESC KEY LAYERED CLOSE ----------------
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (state.recordingKey || performance.now() - keyRecordedAt < 600) {  // the app hears Esc too, often before the page does
+      e.preventDefault();
+      return;
+    }
     if (!confirmOverlay.hidden) { closeConfirm(false); e.preventDefault(); return; }
     if (menuOpen) { closeMenu(); e.preventDefault(); return; }
     if (speakOpen) {

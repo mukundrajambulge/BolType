@@ -20,9 +20,10 @@ os.environ["TRANSCRIBE_LIBRARY"] = glob.glob(os.path.join(HERE, "tc/*/libtranscr
 out = os.fdopen(os.dup(1), "w", encoding="utf-8")  # the library may print; keep that away from the answers
 os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
 
-from one import alone  # noqa: E402
+from one import alone, speaking  # noqa: E402
 
 alone("worker")
+first = open(speaking(), "a")  # locked while this program works: the grammar model waits then, see editor.py
 
 import numpy as np  # noqa: E402
 import transcribe_cpp  # noqa: E402
@@ -141,6 +142,7 @@ while select.select([0], [], [], 1200)[0]:  # 20 minutes without a question: the
                 voices = Voices("voices", 4)
             say({"text": [(int(a), int(b), None if p is None else [round(float(v), 4) for v in p], s) for a, b, p, s in voices.turns(sound)]})
             continue
+        fcntl.flock(first, fcntl.LOCK_EX)
         style, began = "roman" if ask.get("roman") else "mixed", time.time()
         if style not in sessions:
             sessions[style] = load(style)
@@ -153,3 +155,5 @@ while select.select([0], [], [], 1200)[0]:  # 20 minutes without a question: the
         say({"text": text, "seconds": round(time.time() - began, 2)})
     except Exception as e:
         say({"error": f"{type(e).__name__}: {e}"})
+    finally:
+        fcntl.flock(first, fcntl.LOCK_UN)

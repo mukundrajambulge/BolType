@@ -543,6 +543,11 @@ class Grammar:
                 now = []
         return done, " ".join(now)
 
+    @staticmethod
+    def needs(text):
+        """seconds, about"""
+        return 0.5 + 0.08 * len(text.split())
+
     def _fix(self, part, wait):
         """-> (text, what went wrong)"""
         if self.cancelled():
@@ -567,11 +572,18 @@ class Grammar:
             parts, rest = parts + [rest], ""
         waiting = [p for p in parts if p not in self.jobs or not self.jobs[p].done() or self.jobs[p].result()[1]]
         until = time.monotonic() + min(most, 7 + sum(len(p.split()) for p in waiting) / 5)
+        needs = 0
         for p in waiting:
+            needs += self.needs(p)
+            if needs > most:
+                break  # it wouldn't be ready in time: waiting for it would be for nothing
             if p not in self.jobs or self.jobs[p].done():
                 self.jobs[p] = self.pool.submit(self._fix, p, 1)
         fixed, problem = [], ""
         for p in parts:
+            if p not in self.jobs:
+                fixed.append(p)
+                continue
             try:
                 got, wrong = self.jobs[p].result(timeout=max(0, until - time.monotonic()))
             except Exception:  # too late, or it failed: the words as they were said

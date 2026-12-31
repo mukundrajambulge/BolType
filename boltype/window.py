@@ -1986,7 +1986,11 @@ class Settings(SlideStack):
         key_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         key_form.setHorizontalSpacing(SPACE_16)
         key_form.setVerticalSpacing(SPACE_8)
-        self.key = self.extra.combo({k: k for k in win.KEYS}, "key")
+        key_cur = self.store["key"]
+        key_opts = {k: k for k in win.KEYS}
+        if key_cur and win.key_code(key_cur) is not None and key_cur not in key_opts:
+            key_opts[key_cur] = key_cur
+        self.key = self.extra.combo(key_opts, "key")
         self.key.currentIndexChanged.connect(lambda _: self.fill()); key_form.addRow("Dictation key", self.key)
         self.key_edits, self.keys_error = [], ""
         self.keys = QGridLayout(); self.keys.setHorizontalSpacing(SPACE_16); self.keys.setVerticalSpacing(SPACE_8); self.keys.setColumnStretch(1, 1)
@@ -2516,7 +2520,7 @@ class Window(QWidget):
         if name == "theme":
             self.scheme()
         if name == "key":
-            self.c.handle("cancel"); self.c.keys.set_key(win.KEYS[value])
+            self.c.handle("cancel"); self.c.keys.set_key(win.key_code(value))
         if name == "shortcuts":
             self.c.keys.set_shortcuts(value)
         if name == "keep_history" and not value:

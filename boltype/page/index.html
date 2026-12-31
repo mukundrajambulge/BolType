@@ -635,11 +635,15 @@
             <button class="settings-word" type="button" aria-expanded="false">Shortcuts</button>
             <div class="settings-rows">
               <div class="settings-row">
-                <label class="field-label">
-                  <span>Dictation key</span>
-                  <select id="setKeySelect" class="field-select dark-select"></select>
-                </label>
+                <div class="field-label">
+                  <label for="setKeySelect">Dictation key</label>
+                  <div class="btn-row">
+                    <select id="setKeySelect" class="field-select dark-select"></select>
+                    <button id="btnRecordKey" class="act-btn compact" type="button" aria-pressed="false">Press a key...</button>
+                  </div>
+                </div>
               </div>
+              <p class="hint-text">A key such as Right Ctrl, a pair such as Ctrl+Win, or a side button of your mouse.</p>
               <p class="hint-text">Click a shortcut field and press the new key combination. Backspace clears it.</p>
               <div id="shortcutsList" class="shortcuts-list"></div>
               <div id="fixedKeysList" class="shortcuts-list fixed-keys"></div>

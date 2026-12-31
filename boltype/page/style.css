@@ -2088,6 +2088,12 @@ button.is-busy {
   color: var(--ink);
 }
 
+#btnRecordKey.is-recording {
+  border-color: var(--orange);
+  background: var(--fg);
+  color: var(--bg);
+}
+
 .shortcut-key-badge {
   font-family: var(--font-mono);
   font-size: 14px;

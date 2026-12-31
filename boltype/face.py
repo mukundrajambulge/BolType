@@ -40,7 +40,7 @@ LEVEL_INTERVAL_S = 1 / 12
 DAY_TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
 
 ALL_KEYS = (
-    "phase", "seconds", "mode", "modes", "canRetry", "update", "version", "place", "key",
+    "phase", "seconds", "mode", "modes", "canRetry", "update", "version", "place", "key", "recordingKey",
     "history", "keepHistory", "today", "meetings", "folders", "thinking", "meeting",
     "recordingMeeting", "meetingOptions", "notes", "noteTalking", "words", "styles",
     "styleChoices", "styleApps", "styleKinds", "styleApart", "rewrites", "numbers", "settings",
@@ -151,6 +151,7 @@ class Face(QWidget):
     _test_started = Signal(object)
     _test_stopped = Signal(object)
     _backup_done = Signal(object, object, str)
+    _key_recorded = Signal(str, str)
 
     def __init__(self, c, modes):
         super().__init__(objectName="face")
@@ -171,6 +172,7 @@ class Face(QWidget):
         self._mic_testing = False
         self._mic_text = ""
         self._backup_busy = False
+        self._recording_key = False
         self._pending_go = None
 
         self._id_counter = 0
@@ -216,6 +218,7 @@ class Face(QWidget):
         self._test_started.connect(self._on_test_started)
         self._test_stopped.connect(self._on_test_stopped)
         self._backup_done.connect(self._on_backup_done)
+        self._key_recorded.connect(self._on_key_recorded, Qt.QueuedConnection)
 
         self._connections = []
         self._connect(c.changed, self._on_changed)
@@ -243,6 +246,7 @@ class Face(QWidget):
         if self._shut_down:
             return
         self._shut_down = True
+        self._stop_recording_key()
         self._send_timer.stop()
         self._release_timer.stop()
         self._clock_timer.stop()
@@ -267,7 +271,7 @@ class Face(QWidget):
         is_auto_meeting = lambda v: type(v) is str and v in ("start", "ask", "off")
         is_lang = lambda v: type(v) is str and v in meeting.LANGUAGES
         is_notes_kind = lambda v: type(v) is str and v in ("meeting", "lecture")
-        is_key = lambda v: type(v) is str and v in win.KEYS
+        is_key = lambda v: type(v) is str and win.key_code(v) is not None
         is_theme = lambda v: type(v) is str and v in ("", "light", "dark")
         is_mode = lambda v: type(v) is str and v in self.modes
         is_name = lambda v: type(v) is str and len(v) <= 200
@@ -334,6 +338,8 @@ class Face(QWidget):
             "saveStyleApart": self._act_save_style_apart,
             "saveRewrites": self._act_save_rewrites,
             "set": self._act_set,
+            "recordKey": self._act_record_key,
+            "recordKeyStop": self._act_record_key_stop,
             "startup": self._act_startup,
             "setShortcut": self._act_set_shortcut,
             "resetShortcut": self._act_reset_shortcut,
@@ -473,8 +479,8 @@ class Face(QWidget):
             self._mark("settings")
         elif name == "key":
             self.c.handle("cancel")
-            self.c.keys.set_key(win.KEYS[value])
-            self._mark("key", "fixedKeys", "settings")
+            self.c.keys.set_key(win.key_code(value))
+            self._mark("key", "fixedKeys", "settings", "lists")
         elif name == "shortcuts":
             self.c.keys.set_shortcuts(value)
             self._mark("shortcuts")
@@ -543,6 +549,7 @@ class Face(QWidget):
             QTimer.singleShot(0, self, self.show_guide)
 
     def hideEvent(self, event):
+        self._stop_recording_key()
         self._send_timer.stop()
         self._clock_timer.stop()
         if not self._shut_down:
@@ -675,6 +682,8 @@ class Face(QWidget):
             return str(c.speech_place())
         if key == "key":
             return s["key"]
+        if key == "recordingKey":
+            return bool(self._recording_key)
         if key == "history":
             self._prune_history_ids()
             out = []
@@ -823,8 +832,12 @@ class Face(QWidget):
             out["startup"] = bool(self._startup)
             return out
         if key == "lists":
+            cur_key = s["key"]
+            keys = list(win.KEYS)
+            if cur_key and win.key_code(cur_key) is not None and cur_key not in keys:
+                keys.append(cur_key)
             return {
-                "keys": list(win.KEYS),
+                "keys": keys,
                 "mics": self._mic_list(),
                 "languages": list(meeting.LANGUAGES),
                 "hasServer": self._has_server(),
@@ -1470,6 +1483,38 @@ class Face(QWidget):
         if name == "my_name":
             value = value.strip()
         self.change(name, value)
+
+    def _act_record_key(self, _):
+        if self._recording_key:
+            return
+        self._recording_key = True
+        self._mark("recordingKey")
+        self.c.keys.capture(self._key_recorded.emit)
+
+    def _act_record_key_stop(self, _):
+        self._stop_recording_key()
+
+    def _stop_recording_key(self):
+        if not self._recording_key:
+            return
+        self._recording_key = False
+        self._mark("recordingKey")
+        self.c.keys.capture_stop()
+
+    def _on_key_recorded(self, name, problem):
+        self._recording_key = False
+        self._mark("recordingKey")
+        if name:
+            code = win.key_code(name)
+            if code is None:
+                return
+            self.change("key", name)
+            msg = f"Your dictation key is now {name}"
+            if win.is_mouse_key(code):
+                msg += ". It also keeps its normal job, for example Back in a browser."
+            self._tell(msg)
+        elif problem:
+            self._tell(problem, bad=True)
 
     def _act_startup(self, data):
         on = data.get("on")

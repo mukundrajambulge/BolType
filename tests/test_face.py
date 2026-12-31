@@ -23,7 +23,7 @@ from boltype.face import Face
 _app.FOLDER = tempfile.mkdtemp()
 
 PROTOCOL_STATE_KEYS = {
-    "phase", "seconds", "mode", "modes", "canRetry", "update", "version", "place", "key",
+    "phase", "seconds", "mode", "modes", "canRetry", "update", "version", "place", "key", "recordingKey",
     "history", "keepHistory", "today", "meetings", "folders", "thinking", "meeting",
     "recordingMeeting", "meetingOptions", "notes", "noteTalking", "words", "styles",
     "styleChoices", "styleApps", "styleKinds", "styleApart", "rewrites", "numbers", "settings",
@@ -85,7 +85,7 @@ class StubController(QObject):
         self.drive = SimpleNamespace(connected=False, folder="")
         self.my_voice = SimpleNamespace(centre=None, heard=0)
         self.inputs = SimpleNamespace(names=["USB Mic", "Headset"], close=Mock())
-        self.keys = SimpleNamespace(click=Mock(), reset=Mock(), set_key=Mock(), set_shortcuts=Mock(), taken={}, rewrites=[0, 1, 2, 3])
+        self.keys = SimpleNamespace(click=Mock(), reset=Mock(), set_key=Mock(), set_shortcuts=Mock(), capture=Mock(), capture_stop=Mock(), taken={}, rewrites=[0, 1, 2, 3])
         self.opener = SimpleNamespace(submit=Mock())
         self._meetings = []
         self.test_mic = None
@@ -365,6 +365,88 @@ class FaceTests(unittest.TestCase):
         self.c.opener.submit.assert_called_once_with(self.c._open_ahead)
         self.assertEqual(self.store["my_name"], "Sayali")
         self.c.set_mode.assert_called_with("mr")
+
+        self.send_action({"do": "set", "name": "key", "value": "Ctrl+Win"})
+        self.assertEqual(self.store["key"], "Ctrl+Win")
+        self.c.keys.set_key.assert_called_with(win.key_code("Ctrl+Win"))
+        self.assertEqual(self.merged_state()["lists"]["keys"], [*win.KEYS, "Ctrl+Win"])
+
+        self.send_action({"do": "set", "name": "key", "value": "F1"})
+        self.assertEqual(self.store["key"], "Ctrl+Win")
+        self.send_action({"do": "set", "name": "key", "value": "Ctrl+Alt"})
+        self.assertEqual(self.store["key"], "Ctrl+Win")
+
+    def test_record_key_actions(self):
+        self.show_face()
+        self.assertFalse(self.merged_state()["recordingKey"])
+        self.assertEqual(self.merged_state()["lists"]["keys"], list(win.KEYS))
+
+        self.send_action({"do": "recordKey"})
+        self.assertTrue(self.merged_state()["recordingKey"])
+        self.c.keys.capture.assert_called_once()
+        done = self.c.keys.capture.call_args[0][0]
+
+        # Calling recordKey again while already recording is a no-op
+        self.send_action({"do": "recordKey"})
+        self.assertEqual(self.c.keys.capture.call_count, 1)
+
+        # Problem message from another thread is sent with bad=True
+        self.face.view.sent.clear()
+        done("", "Shift alone switches on Filter Keys in Windows. Try Right Ctrl or a function key.")
+        self.qt.processEvents()
+        self.face._flush_state()
+        self.assertFalse(self.merged_state()["recordingKey"])
+        self.assertIn({"tell": "Shift alone switches on Filter Keys in Windows. Try Right Ctrl or a function key.", "bad": True}, self.face.view.sent)
+
+        # Esc (empty name and empty problem) ends recording quietly
+        self.send_action({"do": "recordKey"})
+        done = self.c.keys.capture.call_args[0][0]
+        self.face.view.sent.clear()
+        done("", "")
+        self.qt.processEvents()
+        self.face._flush_state()
+        self.assertFalse(self.merged_state()["recordingKey"])
+        self.assertFalse(any("tell" in m for m in self.face.view.sent))
+
+        # Allowed pair stores key, updates key list and tells user
+        self.send_action({"do": "recordKey"})
+        done = self.c.keys.capture.call_args[0][0]
+        self.face.view.sent.clear()
+        done("Ctrl+Win", "")
+        self.qt.processEvents()
+        self.face._flush_state()
+        self.assertFalse(self.merged_state()["recordingKey"])
+        self.assertEqual(self.store["key"], "Ctrl+Win")
+        self.c.keys.set_key.assert_called_with(win.key_code("Ctrl+Win"))
+        self.assertEqual(self.merged_state()["lists"]["keys"], [*win.KEYS, "Ctrl+Win"])
+        self.assertIn({"tell": "Your dictation key is now Ctrl+Win", "bad": False}, self.face.view.sent)
+
+        # Mouse button adds the extra note
+        self.send_action({"do": "recordKey"})
+        done = self.c.keys.capture.call_args[0][0]
+        self.face.view.sent.clear()
+        done("Mouse button 4", "")
+        self.qt.processEvents()
+        self.face._flush_state()
+        self.assertEqual(self.store["key"], "Mouse button 4")
+        self.c.keys.set_key.assert_called_with(5)
+        self.assertIn({"tell": "Your dictation key is now Mouse button 4. It also keeps its normal job, for example Back in a browser.", "bad": False}, self.face.view.sent)
+
+        # recordKeyStop stops recording
+        self.send_action({"do": "recordKey"})
+        self.assertTrue(self.merged_state()["recordingKey"])
+        self.send_action({"do": "recordKeyStop"})
+        self.assertFalse(self.merged_state()["recordingKey"])
+        self.c.keys.capture_stop.assert_called_once()
+
+        # Hiding/closing the window stops recording
+        self.c.keys.capture_stop.reset_mock()
+        self.send_action({"do": "recordKey"})
+        self.assertTrue(self.merged_state()["recordingKey"])
+        self.face.close()
+        self.qt.processEvents()
+        self.c.keys.capture_stop.assert_called_once()
+        self.assertFalse(self.face._recording_key)
 
     def test_history_ids_stable_and_not_saved_to_disk(self):
         first = {"time": "2026-01-01 10:00", "text": "First", "raw": "First raw"}

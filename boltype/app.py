@@ -67,7 +67,9 @@ class Store:
                 except OSError as e:
                     log(e)
         self.history = self._read("history.json", [])
-        for name, known in (("mode", MODES), ("key", win.KEYS)):
+        if win.key_code(self.data["key"]) is None:
+            self.data["key"] = DEFAULTS["key"]
+        for name, known in (("mode", MODES),):
             if self.data[name] not in known:
                 self.data[name] = DEFAULTS[name]
 
@@ -123,7 +125,7 @@ class Store:
         for k, v in d["settings"].items():
             if k not in names or k not in DEFAULTS or type(v) is not type(DEFAULTS[k]):
                 continue
-            if (k == "mode" and v not in MODES) or (k == "key" and v not in win.KEYS) or (k == "summary_language" and v not in meeting.LANGUAGES):
+            if (k == "mode" and v not in MODES) or (k == "key" and win.key_code(v) is None) or (k == "summary_language" and v not in meeting.LANGUAGES):
                 continue
             if k in ("corrections", "snippets", "rewrites") and not all(isinstance(x, list) and len(x) == 2 and all(isinstance(s, str) for s in x) for x in v):
                 continue
@@ -256,7 +258,7 @@ class Controller(QObject):
         self.drive, self.saving, self.drive_next, self.drive_told = Drive(store.folder), threading.Lock(), 0.0, False
         self.raw, self.order, self.meeting, self.thinking, self._meetings = "", "", None, False, None
         self.meeting_files = ThreadPoolExecutor(1, "meeting files")
-        self.keys = win.KeyListener(win.KEYS[store["key"]], self.action.emit, store["shortcuts"])
+        self.keys = win.KeyListener(win.key_code(store["key"]), self.action.emit, store["shortcuts"])
         self.action.connect(self.handle)
         self.fixed.connect(self._fixed)
         self.name_undone.connect(self._name_undone)
@@ -703,7 +705,7 @@ class Controller(QObject):
         around = lambda: self.context.around(ticket, window, same=bool(s["live"].shown))
         send = lambda text, n: win.type_live(text, n, window)
         s["live"] = live = self.live_before = Live(window, lambda: win.front()[0], lambda: self.keys.typed_since,
-                                win.clicked, around, send, lambda v: setattr(self.keys, "typed_since", v), log, diary,
+                                lambda: win.clicked(key), around, send, lambda v: setattr(self.keys, "typed_since", v), log, diary,
                                 lambda tail, select=False: self.context.back(ticket, window, tail, select))
         s["live_keep"] = lambda: self.context.keep(ticket, window)
         s["live_audio"] = threading.Lock()
@@ -741,7 +743,7 @@ class Controller(QObject):
                         target = live.target(s["texts"][:], d)
                     held = win.held_modifiers()
                     waiting = before and not before.done.is_set() and time.monotonic() - began < 30  # the last text isn't finished yet
-                    if not live.started and (s["live_pill"] or waiting or key in held):
+                    if not live.started and (s["live_pill"] or waiting or win.key_held(key)):
                         if self.live_text != target:
                             self.live_text = target
                             self.changed.emit()
@@ -816,7 +818,10 @@ class Controller(QObject):
             elif len(audio) < 3 * RATE:  # too short to hear the language in
                 language = language or s.get("before")
             sent = {"sent": (s["upload"], *place)} if place and s.get("upload") else {}
+            if s.get("recorder"):
+                sent["until"] = lambda: s["stopped"] + SERVER_LAST if "stopped" in s else None
             text, language = self.engine.transcribe(audio, mode, language, **sent)
+            s["before_last"] = audio, place, language, mode, text
             if text:
                 s.setdefault("by", []).append(getattr(self.engine, "where", ""))
             if text and len(audio) > len(s.get("voice", ())):
@@ -830,6 +835,16 @@ class Controller(QObject):
                 s["used_modes"].append(mode)
             if s.get("recorder") and not s.get("ending"):
                 grammar_early(self, s)
+
+    def _words_first(self, s, live, text):
+        try:
+            if win.target() == (live.window, s["live_program"], None):
+                d, window = self.store.data, live.window
+                text = for_chat(text, self.style(window, s["live_program"])[1])
+                live.show(_typing(text, s["live_spaced"], s["live_edges"], d)[0])
+                s["shown"] = time.monotonic()
+        except Exception as e:
+            log(e)
 
     def _end(self):
         s, self.session = self.session, None
@@ -896,9 +911,10 @@ class Controller(QObject):
                 with live.lock:
                     if not live.started:
                         live = None
-            self._piece(s, audio, s.get("place"))
+            if not last_together(self, s, audio):
+                self._piece(s, audio, s.get("place"))
             if s.get("again"):
-                catch_up_all(self, s)
+                catch_up_all(self, s, max(0, min(3, s["stopped"] + 6 - time.monotonic())) if "stopped" in s else 3)
             mode = s.get("mode")
             if any(used != mode for used in s.get("used_modes", ())):
                 for i, (chunk, used) in enumerate(zip(s["chunks"], s["used_modes"])):
@@ -925,9 +941,13 @@ class Controller(QObject):
                 text, enter = "", False
             if d["grammar"] and self.engine.editor and len(text.split()) >= 8 and "\n" not in text \
                     and not re.search(r"[\u0900-\u097F]", "".join(s["texts"])):  # English only: the model spoils mixed text
-                early = s.get("grammar")
-                most = 2 if "laptop" in s.get("by", ())[-1:] else 8  # the line is down: don't wait for it a second time
-                text = early.finish(text, most) if early and early.jobs else self.engine.editor.clean_soon(text, diary, most)
+                early, editor = s.get("grammar"), self.engine.editor
+                most = 0 if "laptop" in s.get("by", ())[-1:] else GRAMMAR_LAST  # the line is down: don't wait for it a second time
+                fixed = Grammar(editor, diary) if not early or not early.jobs else early
+                fixed = ThreadPoolExecutor(1, "grammar at the end").submit(fixed.finish, text, most)
+                if live and not enter:  # the words first; the grammar follows
+                    self._words_first(s, live, text)
+                text = fixed.result()
             if retry:
                 profile = s["profile"]
                 window, program, problem = None, profile.get("program", ""), None
@@ -1450,6 +1470,28 @@ def catch_up(self, s, last=False):
         s["catching_up"] = False
 
 
+GRAMMAR_LAST = 2.5  # seconds
+SERVER_LAST = 4.5  # seconds after the key: from then on this PC writes what the server hasn't
+
+
+def last_together(self, s, audio):
+    """A last piece of a word or two says little on its own: the server hears it better together with the piece before. -> did it work?"""
+    before, place = s.get("before_last"), s.get("place")
+    if not before or len(audio) >= 3 * RATE or not s.get("by") or s["by"][-1] != "server" or not s.get("upload") or any(m != s["mode"] for m in s.get("used_modes", ())):
+        return False
+    wav, where, language, mode, text = before
+    if not text or not place or not where or where[1] != place[0] or mode != s["mode"] or len(wav) + len(audio) > 10 * RATE or self.engine.silent(audio):
+        return False
+    until = lambda: s["stopped"] + SERVER_LAST - 1.5 if "stopped" in s else None
+    got, _ = self.engine.transcribe(np.concatenate([wav, audio]), mode, language, sent=(s["upload"], where[0], place[1]), until=until)
+    if self.engine.where != "server" or len(got.split()) < 0.85 * len(text.split()):
+        return False
+    s["texts"][-1:] = [got, ""]
+    if "used_modes" in s:
+        s["used_modes"].append(mode)
+    return True
+
+
 def catch_up_all(self, s, seconds=3):
     """At the end nobody should wait long for it: what isn't back in time stays as this PC heard it."""
     def run():
@@ -1494,7 +1536,8 @@ def note_dictation(c, s, live, problem):
     diary(f"dictation {s.get('seconds', 0):.0f} s, microphone {getattr(s.get('recorder'), 'name', '')}, pieces {len(s['by'])}, by the laptop {here}"
           + (f" ({why})" if here and why else "") + (f", {s['redone']} done again by the server" if s.get("redone") else "") + (", live" if live else "")
           + (f", waited {time.monotonic() - s['stopped']:.1f} s" if "stopped" in s else "")
-          + (f" (hearing {s['heard'] - s['stopped']:.1f}, wording {s['worded'] - s['heard']:.1f}, writing {time.monotonic() - s['worded']:.1f})" if "stopped" in s and "worded" in s else "") + (f", {problem}" if problem else ""))
+          + (f" (hearing {s['heard'] - s['stopped']:.1f}, wording {s['worded'] - s['heard']:.1f}, writing {time.monotonic() - s['worded']:.1f})" if "stopped" in s and "worded" in s else "")
+          + (f", words there after {s['shown'] - s['stopped']:.1f} s" if "stopped" in s and "shown" in s else "") + (f", {problem}" if problem else ""))
     if here and remote and not problem:
         c.said.emit("Your server didn't answer in time, so this text is less accurate")
 

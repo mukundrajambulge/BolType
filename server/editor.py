@@ -3,6 +3,7 @@ Gemma 4 E2B by Google (Apache License 2.0), run by llama.cpp (MIT License) behin
 
 In:  one line {"messages": [...], "max": 200}.   Out: one line {"text": ...}"""
 import ctypes
+import fcntl
 import http.client
 import json
 import select
@@ -11,14 +12,15 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 
-from one import alone
+from one import alone, speaking
 
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 os.umask(0o077)
 alone("editor")
-os.nice(10)  # speech comes first
+os.nice(10)  # speech comes first, see give_way()
 SOCK = os.path.abspath(f"editor-{os.getpid()}.sock")
 
 
@@ -46,6 +48,28 @@ libc = ctypes.CDLL(None)
 model = subprocess.Popen(["llama/llama-b13710/llama-server", "-m", "gemma.gguf", "--host", SOCK, "-t", "4", "-c", "8192", "-np", "1", "--reasoning", "off", "--no-webui"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          preexec_fn=lambda: libc.prctl(1, signal.SIGKILL))  # never outlives this program
+working = threading.Event()
+
+
+def give_way():
+    """While the worker writes down speech, this model stands still: side by side both take up to three times as long, and somebody waits
+    for the speech. The system frees the worker's lock when it ends, however it ends, so the model never stays asleep."""
+    with open(speaking(), "a") as f:
+        while working.wait():
+            try:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                model.send_signal(signal.SIGSTOP)
+                try:
+                    fcntl.flock(f, fcntl.LOCK_SH)
+                finally:
+                    model.send_signal(signal.SIGCONT)
+            fcntl.flock(f, fcntl.LOCK_UN)
+            time.sleep(0.02)
+
+
+threading.Thread(target=give_way, daemon=True).start()
+working.set()
 try:
     while True:
         if model.poll() is not None:
@@ -56,18 +80,21 @@ try:
         except OSError:
             pass
         time.sleep(0.2)
+    working.clear()
     say({"ready": True})
     while select.select([sys.stdin], [], [], 1200)[0]:  # 20 minutes without a question: the connection may be dead, and the memory is needed
         line = sys.stdin.buffer.readline()
         if not line:
             break
         try:
+            working.set()
             q = json.loads(line)
             status, r = ask("/v1/chat/completions", {"messages": q["messages"], "max_tokens": q["max"], "temperature": 0, "cache_prompt": True})
             done = status == 200 and r["choices"][0]["finish_reason"] == "stop"  # not cut off in the middle
             say({"text": r["choices"][0]["message"]["content"].strip()} if done else {"error": "no complete answer"})
         except Exception as e:
             say({"error": f"{type(e).__name__}: {e}"})
+        working.clear()
 except KeyboardInterrupt:  # a newer copy takes over
     pass
 finally:

@@ -70,12 +70,98 @@ def backdrop(hwnd, dark):
     return False
 
 KEYS = {"Right Ctrl": 0xA3, "Right Alt": 0xA5, "F8": 0x77, "F9": 0x78, "Pause": 0x13}
+_EXTRA_KEYS = {
+    "Left Ctrl": 0xA2,
+    "Left Alt": 0xA4,
+    "Insert": 0x2D,
+    "Scroll Lock": 0x91,
+    "Menu key": 0x5D,
+    **{f"F{n}": 0x6F + n for n in range(1, 25) if n not in (1, 5, 11, 12)},
+}
+MOUSE_KEYS = {"Middle mouse button": 4, "Mouse button 4": 5, "Mouse button 5": 6}
+MOUSE_VKS = {v: k for k, v in MOUSE_KEYS.items()}
+PAIR_MODS = {
+    "Ctrl": (0xA2, 0xA3),
+    "Alt": (0xA4, 0xA5),
+    "Shift": (0xA0, 0xA1),
+    "Win": (0x5B, 0x5C),
+}
+MOD_FAMILY = {vk: name for name, vks in PAIR_MODS.items() for vk in vks}
+PAIR_KEYS = {
+    "Ctrl+Win": ("Ctrl", "Win"),
+    "Ctrl+Shift": ("Ctrl", "Shift"),
+    "Alt+Win": ("Alt", "Win"),
+    "Shift+Win": ("Shift", "Win"),
+}
+_PAIR_BY_SET = {frozenset(v): k for k, v in PAIR_KEYS.items()}
+_ALL_KEYS = {**KEYS, **_EXTRA_KEYS, **MOUSE_KEYS, **PAIR_KEYS}
+_KEY_BY_VK = {v: k for k, v in {**KEYS, **_EXTRA_KEYS}.items()}
+_BAD_FUNCTION_VKS = {0x70, 0x74, 0x7A, 0x7B}  # F1, F5, F11, F12
+_TYPING_VKS = {0x20, 0x0D, *range(0x30, 0x3A), *range(0x41, 0x5B)}
 MODIFIERS = (0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C)
 NO_LETTERS = {0x14, 0x2C, 0x90, 0x91, *range(0xA6, 0xB8)}  # Caps Lock, Print Screen, volume, media: they leave text and caret alone
 SHORTCUTS = {"again": "Ctrl+Alt+Z", "edit": "Ctrl+Alt+X", "write": "Ctrl+Alt+W", "meeting": "Ctrl+Alt+N", "language": "Ctrl+Alt+L"}
 HOTKEYS = {"again": 1, "edit": 2, "write": 9, "meeting": 10, "language": 11}
 HOT_ACTIONS = {hid: action for action, hid in HOTKEYS.items()}
 MOD_BITS = {0xA0: 4, 0xA1: 4, 0xA2: 2, 0xA3: 2, 0xA4: 1, 0xA5: 1}
+
+
+def key_code(name):
+    """Turn a dictation key name into what KeyListener uses, or None if not allowed."""
+    return _ALL_KEYS.get(name) if isinstance(name, str) else None
+
+
+def is_mouse_key(code):
+    return type(code) is int and code in MOUSE_VKS
+
+
+def is_pair_key(code):
+    return isinstance(code, tuple) and len(code) == 2 and all(isinstance(p, str) and p in PAIR_MODS for p in code)
+
+
+def key_held(code):
+    """Is any part of this dictation key held down now?"""
+    if is_pair_key(code):
+        return any(user32.GetAsyncKeyState(vk) & 0x8000 for part in code for vk in PAIR_MODS[part])
+    if type(code) is int:
+        return bool(user32.GetAsyncKeyState(code) & 0x8000)
+    return False
+
+
+def _classify_capture(mod_vks, best_fams, other_vks, released_vk):
+    """Turn what was pressed during key recording into (name, problem)."""
+    if other_vks and mod_vks:
+        return "", "Try a single key, a modifier pair like Ctrl+Win, or a mouse button."
+    if not other_vks:
+        if len(best_fams) > 2:
+            return "", "Use at most two modifiers, like Ctrl+Win or Ctrl+Shift."
+        if len(best_fams) == 2:
+            pair = _PAIR_BY_SET.get(frozenset(best_fams))
+            if pair:
+                return pair, ""
+            if best_fams == {"Ctrl", "Alt"}:
+                return "", "Ctrl+Alt is used by Windows and shortcuts. Try Ctrl+Win or Ctrl+Shift."
+            return "", "That pair isn't allowed. Try Ctrl+Win, Ctrl+Shift, Alt+Win or Shift+Win."
+        vk = released_vk if released_vk in MODIFIERS else next(iter(mod_vks))
+        if vk in _KEY_BY_VK:
+            return _KEY_BY_VK[vk], ""
+        if vk in (0xA0, 0xA1):
+            return "", "Shift alone switches on Filter Keys in Windows. Try Right Ctrl or a function key."
+        if vk in (0x5B, 0x5C):
+            return "", "Win alone opens the Start menu. Try Ctrl+Win or Alt+Win instead."
+        return "", "That key can't be used for dictation. Try Right Ctrl, a function key, Ctrl+Win or a mouse button."
+    vk = released_vk if released_vk in other_vks else next(iter(other_vks))
+    if vk in _KEY_BY_VK:
+        return _KEY_BY_VK[vk], ""
+    if vk in (1, 2):
+        return "", "Left and right mouse buttons are for clicking. Try the middle or a side button."
+    if vk == 0x14:
+        return "", "Caps Lock changes letter case. Try Scroll Lock, Insert or Right Ctrl."
+    if vk in _BAD_FUNCTION_VKS:
+        return "", "Apps use F1, F5, F11 and F12. Try another function key, such as F8 or F13."
+    if vk in _TYPING_VKS:
+        return "", "Letters, numbers, Space and Enter are for typing. Try Right Ctrl or a function key."
+    return "", "That key can't be used for dictation. Try Right Ctrl, a function key, Ctrl+Win or a mouse button."
 
 
 def parse_shortcut(text):
@@ -120,6 +206,16 @@ class RAWDEVICE(ctypes.Structure):
 class RAWKEY(ctypes.Structure):  # RAWINPUTHEADER followed by RAWKEYBOARD
     _fields_ = [("type", w.DWORD), ("size", w.DWORD), ("device", w.HANDLE), ("wparam", w.WPARAM),
                 ("make", w.USHORT), ("flags", w.USHORT), ("reserved", w.USHORT), ("vk", w.USHORT), ("message", w.UINT), ("extra", w.ULONG)]
+
+
+class RAWMOUSE(ctypes.Structure):  # RAWINPUTHEADER followed by RAWMOUSE
+    _fields_ = [("type", w.DWORD), ("size", w.DWORD), ("device", w.HANDLE), ("wparam", w.WPARAM),
+                ("flags", w.USHORT), ("_pad", w.USHORT), ("button_flags", w.USHORT), ("button_data", w.USHORT),
+                ("raw_buttons", w.ULONG), ("last_x", w.LONG), ("last_y", w.LONG), ("extra", w.ULONG)]
+
+
+class _RAWBUF(ctypes.Union):
+    _fields_ = [("key", RAWKEY), ("mouse", RAWMOUSE)]
 
 
 class KEYBDINPUT(ctypes.Structure):
@@ -169,6 +265,12 @@ kernel32.CreateMutexW.argtypes, kernel32.CreateMutexW.restype = [w.LPVOID, w.BOO
 advapi32.OpenProcessToken.argtypes = [w.HANDLE, w.DWORD, ctypes.POINTER(w.HANDLE)]
 
 
+def _harmless_key():
+    """Windows opens the Start menu, or an app its menu bar, when Win or Alt is let go and nothing else was pressed. This key means nothing to anybody."""
+    for flags in (0, 2):
+        user32.keybd_event(0xE8, 0, flags, 0)
+
+
 class KeyListener:
     """Notices the dictation key. Windows sends BolType a copy of each key press after the fact (raw input), so BolType can't
     delay or block the keyboard, even when it is busy or stuck. Other keys are only compared with Esc, never stored or sent."""
@@ -181,6 +283,8 @@ class KeyListener:
         self.ready = self.again = False
         self.rewrites, self.write, self.meeting = [], False, False
         self.language_key, self.language_down, self.mods, self.stop_on_release = None, None, set(), False
+        self.held_mods, self._pair_active = set(), False
+        self._capture, self._ignore_until_up, self._mouse_on = None, set(), False
         threading.Thread(target=self._run, daemon=True, name="keys").start()
 
     def _register(self):
@@ -201,17 +305,36 @@ class KeyListener:
         self.again, self.write, self.meeting, self.taken = ok.get("again", False), ok.get("write", False), ok.get("meeting", False), taken
         self.language_key = parse_shortcut(sc.get("language", SHORTCUTS["language"])) if ok.get("language") else None
 
+    def _sync_mouse(self):
+        with self.lock:
+            want = is_mouse_key(self.vk) or self._capture is not None
+            hwnd = self.hwnd
+        if not hwnd or want == self._mouse_on:
+            return
+        device = RAWDEVICE(1, 2, 0x100, hwnd) if want else RAWDEVICE(1, 2, 0x1, None)
+        if user32.RegisterRawInputDevices(ctypes.byref(device), 1, ctypes.sizeof(device)):
+            self._mouse_on = want
+
+    def _post_mouse(self):
+        with self.lock:
+            hwnd = self.hwnd
+        if hwnd:
+            user32.PostMessageW(hwnd, 0x8001, 0, 0)
+
     def _run(self):
         self.hwnd = user32.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, w.HWND(-3), None, None, None)  # receives messages, never visible
         device = RAWDEVICE(1, 6, 0x100, self.hwnd)  # keyboards, also while another app is in front
         self.ready = bool(user32.RegisterRawInputDevices(ctypes.byref(device), 1, ctypes.sizeof(device)))
         self._register()
+        self._sync_mouse()
         self.rewrites = [i for i in range(4) if user32.RegisterHotKey(self.hwnd, 3 + i, 0x4007, 0x31 + i)]  # Ctrl+Shift+Alt+1 to 4
         msg = w.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == 0x8000:
                 self._register()
                 self.on_action("shortcuts")
+            if msg.message == 0x8001:
+                self._sync_mouse()
             if msg.message == 0x312:
                 self.hotkey(msg.wParam)
             if msg.message == 0xFF:
@@ -219,15 +342,43 @@ class KeyListener:
             user32.DefWindowProcW(msg.hWnd, msg.message, msg.wParam, msg.lParam)
 
     def hotkey(self, hid):
+        with self.lock:
+            if self._capture is not None:
+                return
         if hid != HOTKEYS["language"]:  # only raw input can distinguish AltGr
             self.on_action(HOT_ACTIONS.get(hid, f"rewrite{hid - 3}"))
 
+    @staticmethod
+    def mouse_events(flags, data=0):
+        """Turn RAWMOUSE button flags into (vk, down) pairs."""
+        out = []
+        if flags & 0x10:
+            out.append((4, True))
+        if flags & 0x20:
+            out.append((4, False))
+        if flags & 0x40 and data in (0, 1, 2):  # X button 1 on Windows, or 1/2 via button data
+            out.append((6 if data == 2 else 5, True))
+        if flags & 0x80 and data in (0, 1, 2):
+            out.append((6 if data == 2 else 5, False))
+        if flags & 0x100:  # X button 2 on Windows
+            out.append((6, True))
+        if flags & 0x200:
+            out.append((6, False))
+        return out
+
     def _raw(self, handle):
-        key, size = RAWKEY(), w.UINT(ctypes.sizeof(RAWKEY))
-        got = user32.GetRawInputData(handle, 0x10000003, ctypes.byref(key), ctypes.byref(size), 24)
-        if got in (0, 0xFFFFFFFF, -1) or key.type != 1 or not key.device or key.vk in (0, 0xFF):  # no device: typed by a program
+        buf, size = _RAWBUF(), w.UINT(ctypes.sizeof(_RAWBUF))
+        got = user32.GetRawInputData(handle, 0x10000003, ctypes.byref(buf), ctypes.byref(size), 24)
+        if got in (0, 0xFFFFFFFF, -1) or not buf.key.device:  # no device: made by a program
             return
-        self.handle(self.sided(key.vk, key.make, key.flags), not key.flags & 1)
+        if buf.key.type == 1:
+            key = buf.key
+            if key.vk in (0, 0xFF):
+                return
+            self.handle(self.sided(key.vk, key.make, key.flags), not key.flags & 1)
+        elif buf.mouse.type == 0:
+            for vk, down in self.mouse_events(buf.mouse.button_flags, buf.mouse.button_data):
+                self.handle(vk, down)
 
     @staticmethod
     def sided(vk, make, flags):
@@ -235,40 +386,144 @@ class KeyListener:
         right = bool(flags & 2)
         return {0x11: 0xA3 if right else 0xA2, 0x12: 0xA5 if right else 0xA4, 0x10: 0xA1 if make == 0x36 else 0xA0}.get(vk, vk)
 
+    def capture(self, done):
+        """Record the next key, modifier pair or mouse button instead of dictating."""
+        self.capture_stop()
+        with self.lock:
+            cap = {"done": done, "held": set(), "seen": set(), "mod_vks": set(), "best_fams": set(), "other_vks": set()}
+            timer = threading.Timer(10.0, self._finish_capture, args=(cap, "", ""))
+            timer.daemon = True
+            cap["timer"] = timer
+            self._capture = cap
+            self.stop_on_release = False
+        timer.start()
+        self._post_mouse()
+
+    def capture_stop(self):
+        with self.lock:
+            cap = self._capture
+        if cap is not None:
+            self._finish_capture(cap, "", "")
+
+    def _finish_capture(self, cap, name, problem, ignore=()):
+        with self.lock:
+            if self._capture is not cap:
+                return
+            self._capture = None
+            cap["timer"].cancel()
+            self._ignore_until_up.update(ignore)
+            done = cap["done"]
+        self._post_mouse()
+        done(name, problem)
+
+    def _capture_event(self, cap, vk, down):
+        if vk == KeyMachine.ESC and down:
+            cap["held"].add(vk)
+            return "", "", set(cap["held"])
+        if vk in MOUSE_VKS:
+            if down:
+                cap["held"].add(vk)
+                return MOUSE_VKS[vk], "", set(cap["held"])
+            return None
+        if down:
+            if vk in cap["held"]:
+                return None
+            cap["held"].add(vk)
+            cap["seen"].add(vk)
+            if vk in MODIFIERS:
+                cap["mod_vks"].add(vk)
+                fams = {MOD_FAMILY[k] for k in cap["held"] if k in MOD_FAMILY}
+                if len(fams) > len(cap["best_fams"]):
+                    cap["best_fams"] = fams
+            else:
+                cap["other_vks"].add(vk)
+            return None
+        if vk not in cap["seen"]:
+            return None  # already held before recording started
+        cap["held"].discard(vk)
+        name, problem = _classify_capture(cap["mod_vks"], cap["best_fams"], cap["other_vks"], vk)
+        return name, problem, set(cap["held"])
+
+    def _pair_down(self):
+        return all(any(k in self.held_mods for k in PAIR_MODS[part]) for part in self.vk)
+
+    def _trigger_dictation(self, down, stop_bit):
+        now = time.monotonic()
+        short = self.machine.state == "holding" and now - self.machine.since < 0.4
+        if down and stop_bit and self.machine.state == "locked" and not self.machine.down:
+            self.stop_on_release = True
+            return []
+        actions = self.machine.trigger(True, now) if not down and self.stop_on_release else []
+        self.stop_on_release = False
+        actions += self.machine.trigger(down, now)
+        if actions == ["cancel"] and self.machine.last_tap == now:
+            actions = ["tap"]
+        elif short and actions == ["finish"]:
+            actions = ["finish_short"]
+        return actions
+
+    def _handle_normal(self, vk, down, bit):
+        required, letter = self.language_key or (0, None)
+        altgr = 0xA2 in self.mods and 0xA5 in self.mods and 0xA4 not in self.mods
+        if vk == self.language_down:
+            if not down:
+                self.language_down = None
+            return []
+        if down and vk == letter and not altgr and sum({MOD_BITS[k] for k in self.mods}) == required:
+            self.language_down = vk
+            self.stop_on_release = False
+            return ["language"]
+        if is_pair_key(self.vk):
+            if MOD_FAMILY.get(vk) in self.vk:
+                active = self._pair_down()
+                if active == self._pair_active:
+                    return []
+                self._pair_active = active
+                if active:
+                    _harmless_key()
+                return self._trigger_dictation(active, 0)
+            is_mod = vk in MODIFIERS
+            if down and not is_mod:
+                self.stop_on_release = False
+            actions = [] if is_mod or altgr and vk != KeyMachine.ESC else self.machine.key(vk, down)
+            if down and vk not in MODIFIERS and vk not in NO_LETTERS and vk not in MOUSE_VKS and not (vk == KeyMachine.ESC and actions == ["cancel"] and getattr(self, "live", False)):
+                self.typed_since = True
+            return actions
+        if vk == self.vk:
+            return self._trigger_dictation(down, required & bit)
+        if down and not bit:
+            self.stop_on_release = False
+        actions = [] if bit or altgr and vk != KeyMachine.ESC else self.machine.key(vk, down)
+        if down and vk not in MODIFIERS and vk not in NO_LETTERS and vk not in MOUSE_VKS and not (vk == KeyMachine.ESC and actions == ["cancel"] and getattr(self, "live", False)):
+            self.typed_since = True
+        return actions
+
     def handle(self, vk, down):
+        done, result, actions = None, None, []
         with self.lock:
             bit = MOD_BITS.get(vk, 0)
             if bit:
                 (self.mods.add if down else self.mods.discard)(vk)
-            required, letter = self.language_key or (0, None)
-            altgr = 0xA2 in self.mods and 0xA5 in self.mods and 0xA4 not in self.mods
-            if vk == self.language_down:
+            if vk in MODIFIERS:
+                (self.held_mods.add if down else self.held_mods.discard)(vk)
+            cap = self._capture
+            if cap is not None:
+                res = self._capture_event(cap, vk, down)
+                if res is not None:
+                    name, problem, ignore = res
+                    self._capture = None
+                    cap["timer"].cancel()
+                    self._ignore_until_up.update(ignore)
+                    done, result = cap["done"], (name, problem)
+            elif vk in self._ignore_until_up:
                 if not down:
-                    self.language_down = None
-                return
-            if down and vk == letter and not altgr and sum({MOD_BITS[k] for k in self.mods}) == required:
-                self.language_down = vk
-                self.stop_on_release = False
-                actions = ["language"]
-            elif vk == self.vk:
-                now = time.monotonic()
-                short = self.machine.state == "holding" and now - self.machine.since < 0.4
-                if down and required & bit and self.machine.state == "locked" and not self.machine.down:
-                    self.stop_on_release = True
-                    return
-                actions = self.machine.trigger(True, now) if not down and self.stop_on_release else []
-                self.stop_on_release = False
-                actions += self.machine.trigger(down, now)
-                if actions == ["cancel"] and self.machine.last_tap == now:
-                    actions = ["tap"]
-                elif short and actions == ["finish"]:
-                    actions = ["finish_short"]
+                    self._ignore_until_up.discard(vk)
             else:
-                if down and not bit:
-                    self.stop_on_release = False
-                actions = [] if bit or altgr and vk != KeyMachine.ESC else self.machine.key(vk, down)
-                if down and vk not in MODIFIERS and vk not in NO_LETTERS and not (vk == KeyMachine.ESC and actions == ["cancel"] and getattr(self, "live", False)):
-                    self.typed_since = True
+                actions = self._handle_normal(vk, down, bit)
+        if done is not None:
+            self._post_mouse()
+            done(*result)
+            return
         for a in actions:
             self.on_action(a)
 
@@ -288,6 +543,8 @@ class KeyListener:
         with self.lock:
             self.vk, self.machine = vk, KeyMachine()
             self.stop_on_release = False
+            self._pair_active = False
+        self._post_mouse()
 
     def set_shortcuts(self, d):
         with self.lock:
@@ -407,9 +664,9 @@ def copy_selection():
     return False
 
 
-def clicked():
+def clicked(but=None):
     """Was a mouse button pressed since the last call? Not on Lekhani's own pill or window: that leaves the caret alone."""
-    if not any([user32.GetAsyncKeyState(vk) & 0x8001 for vk in (1, 2, 4)]):
+    if not any([user32.GetAsyncKeyState(vk) & 0x8001 for vk in (1, 2, 4) if vk != but]):
         return False
     at, pid = w.POINT(), w.DWORD()
     user32.GetCursorPos(ctypes.byref(at))
@@ -625,7 +882,7 @@ def migrate_shortcut(shell_folder):
         raise FileExistsError("The Lekhani shortcut points to a different program")
 
 
-VERSION = "56"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "57"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]
