@@ -1445,7 +1445,7 @@
       top.appendChild(el('span', 'history-row-time', h.time || ''));
       row.appendChild(top);
       if (showSoundNote) {
-        row.appendChild(el('p', 'hint-text on-dark entry-sound-note', "Written while the server was away. I'll improve it by myself, or press Try again."));
+        row.appendChild(el('p', 'hint-text on-dark entry-sound-note', "Written by this laptop. Try again asks your server for a better text."));
       }
 
       if (todayListRetryId === h.id && canAgain) {
@@ -3595,7 +3595,9 @@
     $('btnServerLocal').classList.toggle('solid', !!s.only_here);
     $('serverDesc').textContent = lists.hasServer && !s.only_here
       ? 'Uses your server when reachable, and falls back to this laptop offline.'
-      : 'Speech stays on this laptop and works without internet.';
+      : (lists.hasServer
+        ? 'Speech stays on this laptop. Only Try again sends that one recording to your server.'
+        : 'Speech stays on this laptop and works without internet.');
     if (document.activeElement !== $('setIdleMinutes') && s.idle_minutes !== undefined) {
       $('setIdleMinutes').value = String(s.idle_minutes);
     }

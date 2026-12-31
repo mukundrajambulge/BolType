@@ -2109,7 +2109,7 @@ class Settings(SlideStack):
         self.place.setText("Without internet Lekhani switches to this laptop by itself. Then dictation, notes and voices work, but not AI writing, grammar and summaries." if server else
                            "Dictation, meeting transcripts and voices work without internet. AI writing, grammar and summaries need your server, so they are off.")
         self.private.setText("Your voice goes encrypted to your own server, which turns it into text and stores nothing. English text, text you rewrite and meeting transcripts also go there. Without internet, this PC does the speech part. Sound is dropped as soon as it is text."
-                             if server else "Your voice is turned into text on this PC and sent nowhere. Sound is dropped as soon as it is text.")
+                             if server else "Your voice is turned into text on this PC and sent nowhere. " + ("The last 20 recordings stay here, encrypted, for up to 7 days." if self.store["keep_history"] else "Sound is dropped as soon as it is text."))
         self.drive_text.setText("On this PC and in your notes folder in Google Drive." if self.c.drive.connected else "On this PC. Google Drive isn't connected.")
         self.keys_state()
         if any(e.hasFocus() for e in self.key_edits):

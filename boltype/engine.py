@@ -99,6 +99,14 @@ class Engine:
             for link in filter(None, self.links):
                 link.rest()
 
+    def borrow(self):
+        """Try again: this one recording may go to the server, also when nothing else does. Waits until it is ready."""
+        self.remote, self.editor = self.links
+        if self.remote.failed:
+            self.remote.failed = 0.0
+        self.remote.warm(False)
+        self.warm_editor()
+
     def prepare(self, mode, editor=False):
         if editor:
             self.warm_editor()

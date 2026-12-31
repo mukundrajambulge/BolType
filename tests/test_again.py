@@ -71,7 +71,7 @@ def make_controller(store, engine, worker=None):
     c._deliver = lambda *a, **k: _app.Controller._deliver(c, *a, **k)
     c._run_again = lambda *a, **k: _app.Controller._run_again(c, *a, **k)
     c._deliver_again = lambda *a, **k: _app.Controller._deliver_again(c, *a, **k)
-    c._try_again = lambda: _app.Controller._try_again(c)
+    c._server = lambda: _app.Controller._server(c)
     c._change = Mock()
     c.retry_entry = lambda *a, **k: _app.Controller.retry_entry(c, *a, **k)
     c.finished.emit.side_effect = c._deliver
@@ -192,12 +192,19 @@ class KeepSoundRulesTests(unittest.TestCase):
         self.assertEqual(len(self.store.history), 1)
         self.assertNotIn("sound", self.store.history[0])
 
+    def test_only_laptop_mode_keeps_it_when_a_server_can_do_better(self):
+        engine = SimpleNamespace(remote=None, where="laptop", editor=None, links=(object(), None),
+                                 transcribe=lambda a, *args, **k: ("hello", "en"), silent=lambda a: False)
+        s = {"mode": "en", "language": None, "texts": [], "by": [], "chunks": [], "cancelled": False, "edit": None, "seconds": 1.0}
+        self._run_last(engine, s, make_audio(1.0))
+        self.assertIsNotNone(self.store.kept.load(self.store.history[0]["sound"]))
+
     def test_exception_creates_failed_entry_without_drive_or_word_count(self):
         def boom(*a, **k):
             raise RuntimeError("server exploded")
 
         for has_server, expected in (
-            (SimpleNamespace(ready=None, failed=1.0), "I kept the recording. I'll try again when your server is back"),
+            (SimpleNamespace(ready=None, failed=1.0), "I kept the recording. Try again in Today"),
             (None, "I kept the recording. Try again in Today"),
         ):
             with self.subTest(has_server=has_server is not None):
@@ -290,7 +297,7 @@ class KeepSoundRulesTests(unittest.TestCase):
         self.assertIsNone(self.store.kept.load(s2))
 
 
-class AutoAndManualRetryTests(unittest.TestCase):
+class RetryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -311,92 +318,73 @@ class AutoAndManualRetryTests(unittest.TestCase):
         self.store._write("history.json", self.store.history)
         return entry, name
 
-    def test_auto_retry_success_updates_without_typing_or_clipboard_or_learner(self):
-        entry, name = self._entry("rough draft", stamp="2026-12-31 19:52")
+    def _borrowing(self, got, where):
+        """An engine that works on this PC only, until Try again borrows the server."""
         remote = SimpleNamespace(ready=True, failed=0.0, loading=False)
-        engine = SimpleNamespace(remote=remote, where="server", editor=None,
-                                 transcribe=lambda a, *args, **k: ("better server text", "en"))
-        c = make_controller(self.store, engine)
-        with patch.object(_app.win, "type_text") as type_text, \
-                patch.object(_app.QGuiApplication, "clipboard") as clipboard:
-            c._try_again()
-            type_text.assert_not_called()
-            clipboard.assert_not_called()
-            c.learner.watch.assert_not_called()
+        e = SimpleNamespace(remote=None, editor=None, links=(remote, None), where="laptop", places=[])
 
-        self.assertEqual(entry["text"], "Better server text")
-        self.assertEqual(entry["raw"], "better server text")
-        self.assertNotIn("sound", entry)
-        self.assertNotIn("failed", entry)
-        self.assertNotIn("tries", entry)
-        self.assertIsNone(self.store.kept.load(name))
-        self.assertIn("2026-12-31", self.store["drive_waiting"])
-        c.show.assert_called_once_with("Your text from 19:52 is now more accurate. You find it in Today", 6)
-        c.history_changed.emit.assert_called_once()
-        self.assertFalse(c._again_busy)
+        def borrow():
+            e.remote = remote
 
-    def test_auto_retry_stops_if_user_starts_talking_without_counting_try(self):
-        entry, name = self._entry("rough draft", seconds=12.0)
-        remote = SimpleNamespace(ready=True, failed=0.0, loading=False)
-        calls = []
-        c = None
+        def only_here(on):
+            e.remote = None if on else remote
 
         def transcribe(a, *args, **k):
-            calls.append(len(a))
-            c.session = {"started": time.time()}
-            return "part one", "en"
+            e.places.append(e.remote is remote)
+            e.where = where
+            return got, "en"
+        e.borrow, e.only_here, e.transcribe = borrow, only_here, transcribe
+        return e
 
-        engine = SimpleNamespace(remote=remote, where="server", editor=None, transcribe=transcribe)
-        c = make_controller(self.store, engine)
-        c._try_again()
+    def test_only_try_again_uses_the_server(self):
+        self.store["only_here"] = True
+        entry, name = self._entry("rough draft")
+        e = self._borrowing("better server text", "server")
+        c = make_controller(self.store, e)
+        with patch.object(_app.QGuiApplication, "clipboard") as clip, patch.object(_app.win, "type_text") as typed:
+            c.retry_entry(entry, "en")
+            clip.return_value.setText.assert_called_with("Better server text")
+            typed.assert_not_called()
+        self.assertEqual(entry["text"], "Better server text")
+        self.assertNotIn("sound", entry)
+        self.assertIsNone(self.store.kept.load(name))  # deleted from this PC
+        self.assertEqual(e.places, [True])
+        self.assertIsNone(e.remote)  # and given back
+        self.assertFalse(c._again_busy)
 
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(entry.get("tries", 0), 0)
+    def test_server_away_keeps_the_recording(self):
+        self.store["only_here"] = True
+        entry, name = self._entry("rough draft")
+        e = self._borrowing("laptop text", "laptop")
+        c = make_controller(self.store, e)
+        with patch.object(_app.QGuiApplication, "clipboard"):
+            c.retry_entry(entry, "en")
         self.assertEqual(entry["sound"], name)
         self.assertIsNotNone(self.store.kept.load(name))
+        self.assertIn("I kept the recording", c.show.call_args[0][0])
+        self.assertIsNone(e.remote)
+
+    def test_server_is_given_back_after_an_error(self):
+        self.store["only_here"] = True
+        entry, name = self._entry("rough draft")
+        e = self._borrowing("", "server")
+        e.transcribe = Mock(side_effect=RuntimeError("broken"))
+        c = make_controller(self.store, e)
+        with patch.object(_app, "log"):
+            c.retry_entry(entry, "en")
+        self.assertIsNone(e.remote)
+        self.assertEqual((entry["text"], entry["sound"]), ("rough draft", name))
         self.assertFalse(c._again_busy)
 
-    def test_auto_retry_laptop_piece_counts_try_and_stops_at_three(self):
-        entry, name = self._entry("rough draft")
-        remote = SimpleNamespace(ready=True, failed=0.0, loading=False)
-        engine = SimpleNamespace(remote=remote, where="laptop", editor=None,
-                                 transcribe=lambda a, *args, **k: ("laptop text", "en"))
-        c = make_controller(self.store, engine)
-
-        for expected_tries in (1, 2, 3):
-            c._try_again()
-            self.assertEqual(entry["tries"], expected_tries)
-            self.assertEqual(entry["text"], "rough draft")
-            self.assertEqual(entry["sound"], name)
-            self.assertIsNotNone(self.store.kept.load(name))
-
-        engine.transcribe = Mock(return_value=("too late", "en"))
-        c._try_again()
-        engine.transcribe.assert_not_called()
-
-    def test_auto_retry_leaves_entry_alone_if_corrected_meanwhile(self):
-        entry, name = self._entry("rough draft")
-        remote = SimpleNamespace(ready=True, failed=0.0, loading=False)
-        c = None
-
-        def transcribe(a, *args, **k):
-            self.store.rewrite(entry, "User fixed this")
-            return "server words", "en"
-
-        engine = SimpleNamespace(remote=remote, where="server", editor=None, transcribe=transcribe)
-        c = make_controller(self.store, engine)
-        c._try_again()
-
-        self.assertEqual(entry["text"], "User fixed this")
-        self.assertNotIn("sound", entry)
-        self.assertIsNone(self.store.kept.load(name))
-        c.show.assert_not_called()
+    def test_nothing_is_sent_by_itself(self):
+        self._entry("rough draft")
+        self.assertFalse(hasattr(_app.Controller, "_try_again"))
 
     def test_manual_retry_entry_server_laptop_and_empty(self):
         entry, name = self._entry(_app.FAILED, failed=True)
         clip = Mock()
 
-        # Laptop result: replaces text, removes failed, copies, keeps sound
+        # No server at all: replaces text, removes failed, copies, deletes sound
         engine = SimpleNamespace(remote=None, where="laptop", editor=None,
                                  transcribe=lambda a, mode, *args, **k: (f"{mode} laptop text", "hi"))
         c = make_controller(self.store, engine)
@@ -404,12 +392,13 @@ class AutoAndManualRetryTests(unittest.TestCase):
             c.retry_entry(entry, "hi")
         self.assertEqual(entry["text"], "Hi laptop text")
         self.assertNotIn("failed", entry)
-        self.assertEqual(entry["sound"], name)
-        self.assertIsNotNone(self.store.kept.load(name))
+        self.assertNotIn("sound", entry)
+        self.assertIsNone(self.store.kept.load(name))
         clip.setText.assert_called_with("Hi laptop text")
-        c.show.assert_called_with("Copied. Press Ctrl+V to insert it")
+        c.show.assert_called_with("Copied. Press Ctrl+V to insert it", 5)
 
         # Empty result: keeps text and sound, says why
+        entry["sound"] = name = self.store.kept.save(make_audio(1.0))
         engine.transcribe = lambda a, *args, **k: ("", "en")
         c.show.reset_mock()
         with patch.object(_app.QGuiApplication, "clipboard", return_value=clip):
@@ -421,6 +410,7 @@ class AutoAndManualRetryTests(unittest.TestCase):
 
         # Server result: replaces text, copies, deletes sound
         engine.remote = SimpleNamespace(ready=None, failed=1.0)
+        engine.links, engine.borrow = (engine.remote, None), Mock()
         engine.where = "server"
         engine.transcribe = lambda a, *args, **k: ("clean server text", "en")
         with patch.object(_app.QGuiApplication, "clipboard", return_value=clip):

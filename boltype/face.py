@@ -706,7 +706,7 @@ class Face(QWidget):
                     "exact": bool(raw and raw != text),
                     "again": sound or (i == 0 and can_retry),
                     "failed": bool(h.get("failed")),
-                    "sound": sound and h.get("tries", 0) < 3,  # it will still be tried again by itself
+                    "sound": sound and self._has_server(),  # the server can write it better
                 })
             return out
         if key == "keepHistory":
@@ -881,6 +881,11 @@ class Face(QWidget):
                     "Your voice goes encrypted to your own server, which turns it into text and stores nothing. "
                     "English text, text you rewrite and meeting transcripts also go there. "
                     "Without internet, this PC does the speech part. Sound is dropped as soon as it is text."
+                )
+            if self._has_server() and s["keep_history"]:
+                return (
+                    "Your voice is turned into text on this PC. The last 20 recordings stay here, encrypted, for up to 7 days. "
+                    "Only when you press Try again does that one recording go to your own server. It is deleted here once the better text is ready."
                 )
             return "Your voice is turned into text on this PC and sent nowhere. Sound is dropped as soon as it is text."
         if key == "credits":
