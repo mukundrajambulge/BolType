@@ -90,6 +90,10 @@ CREDITS_SERVER = (
     "Base model: Canary-1B-v2 by NVIDIA (CC-BY-4.0). Grammar, rewriting and summaries: Gemma 4 E2B by Google "
     "(Apache License 2.0), run by llama.cpp (MIT License)."
 )
+CREDITS_BIG = (
+    "Built with Indic-Transcribe-Flex from Bodhan AI / AI4Bharat (Indic Open Model License v1.0). "
+    "Base model: Canary-1B-v2 by NVIDIA (CC-BY-4.0). Run by transcribe.cpp."
+)
 CREDITS_LOCAL = (
     "Speech models on this PC: Shruti Hindi and Shruti Marathi by Udgam Labs, built on Cactus Whistle "
     "(Apache License 2.0). The idea follows SayPill by Universal Everything GmbH (PolyForm Shield License 1.0.0)."
@@ -649,6 +653,9 @@ class Face(QWidget):
             return
         self._mark("seconds", "recordingMeeting")
 
+    def _strong(self):
+        return getattr(self.c.engine, "strong", False) is True
+
     def _has_server(self):
         return bool(getattr(self.c.engine, "links", (self.c.engine.remote,))[0])
 
@@ -706,7 +713,7 @@ class Face(QWidget):
                     "exact": bool(raw and raw != text),
                     "again": sound or (i == 0 and can_retry),
                     "failed": bool(h.get("failed")),
-                    "sound": sound and self._has_server(),  # the server can write it better
+                    "sound": sound and self._has_server() and not self._strong(),  # the server can write it better
                 })
             return out
         if key == "keepHistory":
@@ -851,6 +858,7 @@ class Face(QWidget):
                 "mics": self._mic_list(),
                 "languages": list(meeting.LANGUAGES),
                 "hasServer": self._has_server(),
+                "strong": self._strong(),
             }
         if key == "shortcuts":
             out = []
@@ -882,6 +890,11 @@ class Face(QWidget):
                     "English text, text you rewrite and meeting transcripts also go there. "
                     "Without internet, this PC does the speech part. Sound is dropped as soon as it is text."
                 )
+            if self._strong() and s["keep_history"]:
+                return (
+                    "Your voice is turned into text on this PC and sent nowhere. The last 20 recordings stay here, encrypted, for up to 7 days. "
+                    "Try again also works on this PC, and deletes that recording once the new text is ready."
+                )
             if self._has_server() and s["keep_history"]:
                 return (
                     "Your voice is turned into text on this PC. The last 20 recordings stay here, encrypted, for up to 7 days. "
@@ -889,7 +902,7 @@ class Face(QWidget):
                 )
             return "Your voice is turned into text on this PC and sent nowhere. Sound is dropped as soon as it is text."
         if key == "credits":
-            return [CREDITS_SERVER, CREDITS_LOCAL] if self._has_server() else [CREDITS_LOCAL]
+            return [CREDITS_SERVER, CREDITS_LOCAL] if self._has_server() else [CREDITS_BIG, CREDITS_LOCAL] if self._strong() else [CREDITS_LOCAL]
         if key == "drive":
             connected = bool(c.drive.connected)
             text = "On this PC and in your notes folder in Google Drive." if connected else "On this PC. Google Drive isn't connected."

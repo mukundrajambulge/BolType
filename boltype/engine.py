@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from shruti_onnx import Shruti
 
+from .big import Big
 from .core import RATE, boost, gain, is_silent, slower, too_fast
 from .remote import Editor, Remote, Telegram
 from .voices import Voices
@@ -78,6 +79,7 @@ class Engine:
         self.editor = Editor.from_file(os.path.join(os.path.dirname(self.folder), "server.json"))
         self.telegram = Telegram.from_file(os.path.join(os.path.dirname(self.folder), "server.json"))
         self.links = self.remote, self.editor
+        self.big = Big.here(self.folder)
         self._voices, self.voices_lock, self.fast, self.pinged, self.spoken = None, threading.Lock(), False, 0.0, None
         self.where = "laptop"  # where the last text came from
         self.threads = max(2, min(4, (os.cpu_count() or 4) // 3))
@@ -99,6 +101,15 @@ class Engine:
             for link in filter(None, self.links):
                 link.rest()
 
+    @staticmethod
+    def trouble(e):
+        """The app writes it in its log."""
+
+    @property
+    def strong(self):
+        """This PC has the big model itself: the server wouldn't do better."""
+        return bool(self.big and not self.big.broken)
+
     def borrow(self):
         """Try again: this one recording may go to the server, also when nothing else does. Waits until it is ready."""
         self.remote, self.editor = self.links
@@ -115,6 +126,8 @@ class Engine:
         with self.lock:
             self.used = time.time()
             list(self.pool.map(self._model, self.needed(mode)))
+        if self.big and not self.big.broken and not (self.remote and not self.remote.failed):
+            self.big.warm()
 
     def warm_editor(self):
         editor = self.editor
@@ -244,6 +257,22 @@ class Engine:
                 self.where, self.used = "server", time.time()
                 return text, language
         self.where = "laptop"
+        if self.big and not self.big.broken:
+            guess, early, text = "en" if mode == "en" else self.spoken, None, None
+            if not language and mode in ("auto", "en") and guess:  # begin with the language of last time while it is checked
+                early = self.pool_ask.submit(self.big.transcribe, wav, guess, _lost)
+            language = language or self.language(wav, mode)
+            if mode == "auto":
+                self.spoken = language
+            try:
+                text = early.result() if early else None
+                if not early or language != guess:
+                    text = self.big.transcribe(wav, language, _lost)
+            except Exception as e:
+                self.trouble(e)
+            if text is not None and (not _lost(text) or int(self.voices.speech(wav).sum()) < 5):
+                self.used, self.where = time.time(), "big"
+                return "" if _lost(text) else text, language
         text, language = self._here(wav, mode)
         if too_fast(wav, text):
             text, language = self._here(slower(wav), mode)
@@ -254,6 +283,8 @@ class Engine:
             self.remote.rest()
             if self.editor:
                 self.editor.rest()
+        if self.big and minutes and time.time() - self.big.used > minutes * 60:
+            self.big.rest()
         if minutes and self.models and time.time() - self.used > minutes * 60 and self.lock.acquire(blocking=False):
             try:
                 self.models.clear()

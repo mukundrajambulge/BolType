@@ -3596,7 +3596,7 @@
     $('serverDesc').textContent = lists.hasServer && !s.only_here
       ? 'Uses your server when reachable, and falls back to this laptop offline.'
       : (lists.hasServer
-        ? 'Speech stays on this laptop. Only Try again sends that one recording to your server.'
+        ? lists.strong ? 'Speech stays on this laptop, with the accurate model.' : 'Speech stays on this laptop. Only Try again sends that one recording to your server.'
         : 'Speech stays on this laptop and works without internet.');
     if (document.activeElement !== $('setIdleMinutes') && s.idle_minutes !== undefined) {
       $('setIdleMinutes').value = String(s.idle_minutes);

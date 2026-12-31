@@ -287,6 +287,7 @@ class Controller(QObject):
         self.store, self.engine = store, engine
         if store["only_here"]:
             engine.only_here(True)
+        engine.trouble = log
         self.phase, self.note, self.levels, self.session = "idle", "", [0.0] * 14, None
         self.worker = ThreadPoolExecutor(1, "dictation")
         self.last_window, self.last_text = None, ""
@@ -454,6 +455,9 @@ class Controller(QObject):
             used.update(self._tidy_source.deleted_sounds())
         threading.Thread(target=self.store.kept.tidy, args=(used,), daemon=True, name="tidy").start()
 
+    def _strong(self):
+        return getattr(self.engine, "strong", False) is True
+
     def _server(self):
         """The user's server, also when it is only used for Try again."""
         return (getattr(self.engine, "links", None) or (getattr(self.engine, "remote", None),))[0]
@@ -620,7 +624,7 @@ class Controller(QObject):
             audio = self.store.kept.load(job["sound"])
             if audio is None:
                 return self.again_done.emit(job, "", "", "The recording is no longer available", False)
-            if self._server():
+            if self._server() and not self._strong():
                 borrowed = self.store["only_here"]  # only this recording goes to the server
                 self.engine.borrow()
             s = {"mode": job["mode"], "language": None, "texts": [], "cancelled": False, "edit": None,
@@ -645,7 +649,7 @@ class Controller(QObject):
         if kept is None:
             return ""
         whole = None
-        keep = failed_by_error or (bool(text) and self._server() is not None and "laptop" in s.get("by", ()))
+        keep = failed_by_error or (bool(text) and self.store["only_here"] and self._strong()) or (bool(text) and self._server() is not None and "laptop" in s.get("by", ()))
         if not keep and not text:
             whole = _whole(s, audio)
             try:
@@ -1604,7 +1608,7 @@ class Controller(QObject):
             else:
                 entry.pop("raw", None)
             entry.pop("failed", None)
-            done = all_server or not self._server()
+            done = all_server or self._strong() or not self._server()
             if done:
                 self.store.kept.drop(entry.pop("sound"))
             self.store._write("history.json", self.store.history)

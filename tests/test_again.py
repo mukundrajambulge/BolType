@@ -72,6 +72,7 @@ def make_controller(store, engine, worker=None):
     c._run_again = lambda *a, **k: _app.Controller._run_again(c, *a, **k)
     c._deliver_again = lambda *a, **k: _app.Controller._deliver_again(c, *a, **k)
     c._server = lambda: _app.Controller._server(c)
+    c._strong = lambda: _app.Controller._strong(c)
     c._change = Mock()
     c.retry_entry = lambda *a, **k: _app.Controller.retry_entry(c, *a, **k)
     c.finished.emit.side_effect = c._deliver
@@ -351,6 +352,18 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(e.places, [True])
         self.assertIsNone(e.remote)  # and given back
         self.assertFalse(c._again_busy)
+
+    def test_big_model_here_needs_no_server(self):
+        self.store["only_here"] = True
+        entry, name = self._entry("rough draft")
+        e = self._borrowing("big text", "big")
+        e.strong = True
+        c = make_controller(self.store, e)
+        with patch.object(_app.QGuiApplication, "clipboard"):
+            c.retry_entry(entry, "en")
+        self.assertEqual(e.places, [False])
+        self.assertEqual(entry["text"], "Big text")
+        self.assertIsNone(self.store.kept.load(name))
 
     def test_server_away_keeps_the_recording(self):
         self.store["only_here"] = True

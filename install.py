@@ -1,6 +1,7 @@
 """Run once with:  python install.py
 Copies Lekhani to a "BolType" folder in your user folder, gives it its own Python packages, and adds Desktop and Start menu shortcuts on a new install.
 To remove it: quit Lekhani, delete that folder and its shortcuts."""
+import fnmatch
 import hashlib
 import io
 import json
@@ -49,6 +50,30 @@ def models():
             f.write(data)
 
 
+def slim(packages):
+    """Takes away the parts of the packages that Lekhani never uses: about 200 MB of 350."""
+    keep = ("Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll", "Qt6Svg.dll", "Qt6Network.dll", "QtCore.pyd", "QtGui.pyd", "QtWidgets.pyd",
+            "pyside6.abi3.dll", "*.py", "msvc*.dll", "vcruntime*.dll", "concrt*.dll", "LICENSE*", "*.txt")
+    qt, gone = os.path.join(packages, "PySide6"), []
+    for name in os.listdir(qt):
+        path = os.path.join(qt, name)
+        if name == "plugins":
+            gone += [os.path.join(path, n) for n in os.listdir(path) if n not in ("platforms", "styles", "imageformats", "iconengines")]
+        elif os.path.isdir(path) and name != "support" or os.path.isfile(path) and not any(fnmatch.fnmatch(name, k) for k in keep):
+            gone.append(path)
+    native = os.path.join(packages, "transcribe_cpp_native", "_native")
+    if os.path.isdir(native):  # the graphics chip isn't used
+        gone += [os.path.join(native, n) for n in os.listdir(native) if "vulkan" in n]
+    for path in gone:
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            try:
+                os.remove(path)
+            except OSError:  # in use
+                pass
+
+
 def main(target=os.path.join(os.path.expanduser("~"), "BolType"), shortcuts=True):
     updating = os.path.isfile(os.path.join(target, "BolType.py"))
     if os.path.isdir(target) and os.listdir(target) and not updating:
@@ -65,14 +90,15 @@ def main(target=os.path.join(os.path.expanduser("~"), "BolType"), shortcuts=True
         subprocess.check_call([sys.executable, "-m", "venv", os.path.join(target, ".venv")])
     pip = [python, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--retries", "8"]
     subprocess.check_call(pip + PACKAGES)
-    subprocess.check_call(pip + ["--no-deps", "shruti-onnx==0.2.0"])
+    subprocess.check_call(pip + ["--no-deps", "shruti-onnx==0.2.0", "transcribe-cpp==0.6.0", "transcribe-cpp-native==0.6.0"])
     subprocess.check_call([python, os.path.join(target, "tests", "test_core.py")])
+    slim(os.path.join(target, ".venv", "Lib", "site-packages"))
     if shortcuts and not updating:
         script = ("$s=New-Object -ComObject WScript.Shell; foreach($d in 'Desktop','Programs'){"
                   "$l=$s.CreateShortcut([IO.Path]::Combine([Environment]::GetFolderPath($d),'Lekhani.lnk'));"
                   "$l.TargetPath=$env:BT_EXE;$l.Arguments='BolType.py';$l.WorkingDirectory=$env:BT_DIR;$l.IconLocation=$env:BT_DIR+'\\BolType.ico';$l.Save()}")
         env = {**os.environ, "BT_EXE": python.replace("python.exe", "pythonw.exe"), "BT_DIR": target, "QT_QPA_PLATFORM": "offscreen"}
-        subprocess.check_call([python, "-c", "from boltype.app import icon,QApplication; a=QApplication([]); icon().pixmap(64,64).save('BolType.ico')"], cwd=target, env=env)
+        shutil.copy2(os.path.join(target, "boltype", "logo.ico"), os.path.join(target, "BolType.ico"))
         subprocess.check_call(["powershell", "-NoProfile", "-Command", script], env=env)
         print("Done. Start Lekhani from the Desktop or the Start menu.")
     elif shortcuts:
