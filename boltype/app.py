@@ -1072,7 +1072,7 @@ class Controller(QObject):
             if not last_together(self, s, audio):
                 self._piece(s, audio, s.get("place"))
             if s.get("again") and not s.get("again_job"):
-                catch_up_all(self, s, max(0, min(3, s["stopped"] + 6 - time.monotonic())) if "stopped" in s else 3)
+                catch_up_all(self, s, max(0, min(3, s["stopped"] + 3.5 - time.monotonic())) if "stopped" in s else 3)
             mode = s.get("mode")
             if any(used != mode for used in s.get("used_modes", ())):
                 for i, (chunk, used) in enumerate(zip(s["chunks"], s["used_modes"])):
@@ -1729,7 +1729,8 @@ def last_together(self, s, audio):
         return False
     until = lambda: s["stopped"] + SERVER_LAST - 1.5 if "stopped" in s else None
     got, _ = self.engine.transcribe(np.concatenate([wav, audio]), mode, language, sent=(s["upload"], where[0], place[1]), until=until)
-    if self.engine.where != "server" or len(got.split()) < 0.85 * len(text.split()):
+    words, had = len(got.split()), len(text.split())
+    if self.engine.where != "server" or words < 0.85 * had or words > had + 5 * len(audio) / RATE + 3:  # the model lost some, or says the same thing again and again
         return False
     s["texts"][-1:] = [got, ""]
     if "used_modes" in s:

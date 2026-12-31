@@ -1135,6 +1135,11 @@ class Keys(unittest.TestCase):
         from boltype.core import english_words as e
         self.assertEqual(e("दैट द hand movement which like holds द sword"), "That the hand movement which like holds the sword")
         self.assertEqual(e("मला द file पाठव"), "मला द file पाठव")
+    def test_runaway_text_is_lost(self):
+        from boltype.engine import _lost
+        self.assertTrue(_lost("we went " + "in the house " * 9)); self.assertFalse(_lost("no no no no no, I said no no no"[:20]))
+        self.assertFalse(_lost("I think that the thing is that the thing is that we should go")); self.assertTrue(_lost(""))
+
     def test_slower(self):
         from boltype.core import slower, too_fast, RATE
         import numpy as np
@@ -2201,6 +2206,7 @@ class ShortWait(unittest.TestCase):
         self.assertEqual((done, texts), (True, ["We should meet tomorrow.", ""]))
         self.assertEqual(ask.call_args.kwargs["sent"], ("up", 0, 7 * RATE))
         self.assertEqual(self.together("We")[:2], (False, ["we should meet to"]))  # words would be lost
+        self.assertFalse(self.together("we should meet to " * 6)[0])  # it says the same again and again
         for other in (dict(seconds=4), dict(by="laptop")):
             done, texts, ask = self.together("We should meet tomorrow.", **other)
             self.assertFalse(done or ask.called)

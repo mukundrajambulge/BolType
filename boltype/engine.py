@@ -6,6 +6,7 @@ import re
 import sys
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -56,7 +57,14 @@ def decode(m, wav, language=None, beams=5):
 
 
 def _lost(text):
-    return "REDACTED" in text or not re.search(r"\w", text)
+    return "REDACTED" in text or not re.search(r"\w", text) or _runaway(text)
+
+
+def _runaway(text):
+    """Now and then the big model says the same few words again and again."""
+    words = text.lower().split()
+    three = Counter(zip(words, words[1:], words[2:]))
+    return max(three.values(), default=0) >= 8
 
 
 class Engine:
