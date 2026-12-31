@@ -132,6 +132,7 @@
   let todayListLimit = 40;
   let todayCorrectOpen = false;
   let todayRetryOpen = false;
+  let todayListRetryId = null;
   let clockRotation = 0;
   let isDraggingClock = false;
   let dragLastY = 0;
@@ -1029,12 +1030,25 @@
       if (first) playInkLine();
     }
     homeSentenceEl.classList.toggle('correct-mode', homeCorrectMode);
+    const failed = !!latest.failed;
+    const canAgain = !!latest.again;
+    const showSoundNote = !!latest.sound && !failed;
+    if (failed) {
+      homeCorrectMode = false;
+      homeFullEditOpen = false;
+      homeSentenceEl.classList.remove('correct-mode');
+    }
+    homeSentenceEl.classList.toggle('is-failed', failed);
+    $('homeSoundNote').hidden = !showSoundNote;
     correctBar.hidden = !homeCorrectMode || homeFullEditOpen;
     homeFullEditBar.hidden = !homeFullEditOpen;
-    homeRetryBar.hidden = !homeRetryOpen || !state.canRetry;
-    $('btnCopyExact').hidden = !latest.exact;
-    $('btnTryAgain').hidden = !state.canRetry;
-    if (homeRetryOpen && state.canRetry) {
+    homeRetryBar.hidden = !homeRetryOpen || !canAgain;
+    $('btnCopy').hidden = failed;
+    $('btnCopyExact').hidden = failed || !latest.exact;
+    $('btnCorrect').hidden = failed;
+    $('btnTryAgain').hidden = !canAgain;
+    $('btnToNotes').hidden = failed;
+    if (homeRetryOpen && canAgain) {
       renderRetryChoices(homeRetryChoices, latest.id, () => {
         homeRetryOpen = false;
         homeRetryBar.hidden = true;
@@ -1381,16 +1395,24 @@
 
   function renderTodayDetailOnly() {
     const entry = getSelectedTodayEntry();
-    const isTopEntry = !!(entry && state.history && state.history[0] && state.history[0].id === entry.id);
     if (!entry) return;
+    const failed = !!entry.failed;
+    const canAgain = !!entry.again;
+    const showSoundNote = !!entry.sound && !failed;
     todaySelectedTime.textContent = niceDay(entry.day) + (entry.time ? ' · ' + entry.time : '');
     todaySelectedText.textContent = entry.text;
     applySentenceSizeClass(todaySelectedText, entry.text);
-    $('btnTodayCopyExact').hidden = !entry.exact;
-    $('btnTodayTryAgain').hidden = !(state.canRetry && isTopEntry);
+    todaySelectedText.classList.toggle('is-failed', failed);
+    $('todaySoundNote').hidden = !showSoundNote;
+    if (failed) todayCorrectOpen = false;
+    $('btnTodayCopy').hidden = failed;
+    $('btnTodayCopyExact').hidden = failed || !entry.exact;
+    $('btnTodayCorrect').hidden = failed;
+    $('btnTodayTryAgain').hidden = !canAgain;
+    $('btnTodayToNotes').hidden = failed;
     todayCorrectRow.hidden = !todayCorrectOpen;
-    todayRetryBar.hidden = !(todayRetryOpen && state.canRetry && isTopEntry);
-    if (todayRetryOpen && state.canRetry && isTopEntry) {
+    todayRetryBar.hidden = !(todayRetryOpen && canAgain);
+    if (todayRetryOpen && canAgain) {
       renderRetryChoices(todayRetryChoices, entry.id, () => {
         todayRetryOpen = false;
         todayRetryBar.hidden = true;
@@ -1414,47 +1436,86 @@
         lastDay = h.day;
         frag.appendChild(el('div', 'history-day-head', niceDay(h.day)));
       }
+      const failed = !!h.failed;
+      const canAgain = !!h.again;
+      const showSoundNote = !!h.sound && !failed;
       const row = el('div', 'history-row');
       const top = el('div', 'history-row-top');
-      top.appendChild(el('p', 'history-row-text', h.text));
+      top.appendChild(el('p', 'history-row-text' + (failed ? ' is-failed' : ''), h.text));
       top.appendChild(el('span', 'history-row-time', h.time || ''));
       row.appendChild(top);
+      if (showSoundNote) {
+        row.appendChild(el('p', 'hint-text on-dark entry-sound-note', "Written while the server was away. I'll improve it by myself, or press Try again."));
+      }
+
+      if (todayListRetryId === h.id && canAgain) {
+        const retryBar = el('div', 'inline-bar');
+        retryBar.appendChild(el('span', 'bar-hint on-dark', 'Try again in:'));
+        const choices = el('div', 'btn-row');
+        renderRetryChoices(choices, h.id, () => {
+          todayListRetryId = null;
+          renderTodayList();
+          showToast('Trying again…', { bad: false });
+        });
+        retryBar.appendChild(choices);
+        const bClose = el('button', 'act-btn compact', 'Close');
+        bClose.type = 'button';
+        bClose.addEventListener('click', () => {
+          todayListRetryId = null;
+          renderTodayList();
+        });
+        retryBar.appendChild(bClose);
+        row.appendChild(retryBar);
+      }
 
       const actions = el('div', 'btn-row');
-      const bOpen = el('button', 'act-btn compact', 'Show on clock');
-      bOpen.type = 'button';
-      bOpen.addEventListener('click', () => {
-        todaySearch.value = '';
-        todayViewMode = 'clock';
-        turnClockToEntry(h);
-      });
-      const bCopy = el('button', 'act-btn compact solid', 'Copy');
-      bCopy.type = 'button';
-      bCopy.addEventListener('click', () => {
-        act('copy', { text: h.text });
-        showToast('Copied.', { bad: false });
-      });
-      actions.appendChild(bOpen);
-      actions.appendChild(bCopy);
-      if (h.exact) {
-        const bEx = el('button', 'act-btn compact', 'Copy exact');
-        bEx.type = 'button';
-        bEx.addEventListener('click', () => {
-          act('copyExact', { id: h.id });
-          showToast('Exact words copied.', { bad: false });
+      if (!failed) {
+        const bOpen = el('button', 'act-btn compact', 'Show on clock');
+        bOpen.type = 'button';
+        bOpen.addEventListener('click', () => {
+          todaySearch.value = '';
+          todayViewMode = 'clock';
+          turnClockToEntry(h);
         });
-        actions.appendChild(bEx);
+        const bCopy = el('button', 'act-btn compact solid', 'Copy');
+        bCopy.type = 'button';
+        bCopy.addEventListener('click', () => {
+          act('copy', { text: h.text });
+          showToast('Copied.', { bad: false });
+        });
+        actions.appendChild(bOpen);
+        actions.appendChild(bCopy);
+        if (h.exact) {
+          const bEx = el('button', 'act-btn compact', 'Copy exact');
+          bEx.type = 'button';
+          bEx.addEventListener('click', () => {
+            act('copyExact', { id: h.id });
+            showToast('Exact words copied.', { bad: false });
+          });
+          actions.appendChild(bEx);
+        }
       }
-      const bNote = el('button', 'act-btn compact', 'To notes');
-      bNote.type = 'button';
-      bNote.addEventListener('click', () => {
-        act('toNotes', { text: h.text });
-        showToast('Saved to Notes.', { bad: false });
-      });
+      if (canAgain) {
+        const bAgain = el('button', 'act-btn compact', 'Try again');
+        bAgain.type = 'button';
+        bAgain.addEventListener('click', () => {
+          todayListRetryId = todayListRetryId === h.id ? null : h.id;
+          renderTodayList();
+        });
+        actions.appendChild(bAgain);
+      }
+      if (!failed) {
+        const bNote = el('button', 'act-btn compact', 'To notes');
+        bNote.type = 'button';
+        bNote.addEventListener('click', () => {
+          act('toNotes', { text: h.text });
+          showToast('Saved to Notes.', { bad: false });
+        });
+        actions.appendChild(bNote);
+      }
       const bDel = el('button', 'act-btn compact', 'Delete');
       bDel.type = 'button';
       bDel.addEventListener('click', () => deleteHistoryEntry(h));
-      actions.appendChild(bNote);
       actions.appendChild(bDel);
       row.appendChild(actions);
       frag.appendChild(row);

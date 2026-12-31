@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 import winreg
 
 from .core import KeyMachine
@@ -554,6 +555,61 @@ class KeyListener:
             user32.PostMessageW(hwnd, 0x8000, 0, 0)
 
 
+# ---- the taskbar
+
+APP_ID = "Lekhani.Lekhani"
+
+
+class _KEY(ctypes.Structure):
+    _fields_ = [("group", ctypes.c_byte * 16), ("id", w.DWORD)]
+
+
+class _TEXT(ctypes.Structure):  # PROPVARIANT with a string
+    _fields_ = [("kind", w.USHORT), ("_pad", w.USHORT * 3), ("text", w.LPWSTR), ("_rest", ctypes.c_void_p)]
+
+
+def own_app():
+    """Without this the taskbar takes Lekhani for Python and shows Python's logo. Before the first window opens."""
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+
+
+def name_shortcut(path):
+    """The shortcut belongs to the same app, so that pinning Lekhani to the taskbar works. Changed only if it isn't so yet. -> did it change?"""
+    ole, store = ctypes.windll.ole32, ctypes.c_void_p()
+    guid = lambda text: (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID(text).bytes_le)
+    key = _KEY(guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), 5)
+    call = lambda index, types, *args: ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, *types)(
+        ctypes.cast(ctypes.cast(store, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))[index])(store, *args)
+    ole.CoInitializeEx(None, 2)
+    ctypes.OleDLL("shell32").SHGetPropertyStoreFromParsingName(w.LPCWSTR(path), None, 2, guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), ctypes.byref(store))
+    try:
+        now = _TEXT()
+        call(5, [ctypes.c_void_p, ctypes.c_void_p], ctypes.byref(key), ctypes.byref(now))
+        same = now.kind == 31 and now.text == APP_ID
+        ole.PropVariantClear(ctypes.byref(now))
+        if not same:
+            call(6, [ctypes.c_void_p, ctypes.c_void_p], ctypes.byref(key), ctypes.byref(_TEXT(kind=31, text=APP_ID)))
+            call(7, [])
+        return not same
+    finally:
+        ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(ctypes.cast(ctypes.cast(store, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))[2])(store)
+
+
+def shortcuts():
+    """Lekhani's own shortcuts on the Desktop and in the Start menu"""
+    found, name = [], ctypes.create_unicode_buffer(260)
+    for folder in (0x10, 0x02):  # Desktop, Programs
+        if ctypes.windll.shell32.SHGetFolderPathW(None, folder, None, 0, name) == 0:
+            path = os.path.join(name.value, "Lekhani.lnk")
+            if os.path.exists(path):
+                found.append(path)
+    return found
+
+
+def icons_changed():
+    ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
+
+
 # ---- typing
 
 TERMINALS = {"windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe", "openconsole.exe", "mintty.exe", "putty.exe", "alacritty.exe", "wezterm-gui.exe"}
@@ -882,7 +938,7 @@ def migrate_shortcut(shell_folder):
         raise FileExistsError("The Lekhani shortcut points to a different program")
 
 
-VERSION = "57"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "58"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]

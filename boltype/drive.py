@@ -138,7 +138,7 @@ def notes_page(notes):
 
 def day_page(day, history):
     """Everything dictated on one day, oldest first."""
-    said = [h for h in reversed(history) if h["time"][:10] == day]
+    said = [h for h in reversed(history) if h["time"][:10] == day and not h.get("failed")]
     return f"<html><meta charset='utf-8'><body><h1>Lekhani — Dictations {html.escape(day)}</h1>" + "".join(
         f"<p><b>{html.escape(h['time'][11:16])}</b> {'<br>'.join(html.escape(x) for x in h['text'].splitlines())}</p>" for h in said) + "</body></html>"
 

@@ -726,6 +726,14 @@ button.is-busy {
   opacity: 0.85;
 }
 
+.entry-sound-note {
+  margin: 0 0 12px 0;
+}
+
+.is-failed {
+  opacity: 0.72;
+}
+
 .home-sentence {
   font-size: clamp(38px, 5vw, 68px);
   font-weight: 800;

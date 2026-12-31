@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import traceback
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -18,6 +19,7 @@ from PySide6.QtGui import QAction, QActionGroup, QBrush, QColor, QCursor, QFont,
 from PySide6.QtWidgets import QApplication, QKeySequenceEdit, QMenu, QSystemTrayIcon, QWidget
 
 from . import calls, meeting, webview, win
+from .again import KEEP_MOST, Kept
 from .context import Context
 from .myvoice import MyVoice
 from .quiet import Quiet
@@ -40,6 +42,14 @@ DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "roman": False, "marks": True, 
                          ["To English", "Translate to natural English."], ["AI prompt", "Turn this into a clear prompt for an AI assistant: the goal, the details, and what the result should look like."]]}
 LONGEST = 600  # seconds, in case the key gets stuck
 MOVED = "You clicked elsewhere. The full text is copied: press Ctrl+V"
+FAILED = "Not written yet. Press Try again."
+
+
+def _whole(s, audio):
+    parts = [c for c in s.get("chunks", ()) if c is not None and len(c)]
+    if audio is not None and len(audio):
+        parts.append(audio)
+    return np.concatenate(parts, dtype=np.float32) if parts else np.zeros(0, np.float32)
 
 
 def _typing(text, spaced, edges, d):
@@ -56,6 +66,7 @@ def _typing(text, spaced, edges, d):
 class Store:
     def __init__(self, folder=FOLDER):
         self.folder, self.all_notes = folder, None
+        self.kept = Kept(folder)
         os.makedirs(folder, exist_ok=True)
         saved = self._read("settings.json", {})
         self.data = {**DEFAULTS, **saved}
@@ -159,12 +170,19 @@ class Store:
         if self.data["drive_all"] and what not in self.data["drive_waiting"]:
             self["drive_waiting"] = self.data["drive_waiting"] + [what]
 
-    def remember(self, text, raw=""):
+    def remember(self, text, raw="", sound="", failed=False):
         if self["keep_history"]:
             entry = {"time": time.strftime("%Y-%m-%d %H:%M"), "text": text, **({"raw": raw} if raw and raw != text else {})}
+            if sound:
+                entry["sound"] = sound
+            if failed:
+                entry["failed"] = True
             self.history = ([entry] + self.history)[:50000]
             self._write("history.json", self.history)
-            self.to_send(entry["time"][:10])
+            if not failed:
+                self.to_send(entry["time"][:10])
+            return entry
+        return None
 
     def count(self, text, seconds):
         """Only numbers: words and seconds per day."""
@@ -202,15 +220,26 @@ class Store:
         self.data["corrections"] = [x for x in self["corrections"] if x != pair]
         self["ignored"] = ([pair] + [x for x in self["ignored"] if x != pair])[:300]
 
+    def _drop_sound(self, entry):
+        sound = entry.pop("sound", None)
+        if sound:
+            self.kept.drop(sound)
+
     def rewrite(self, entry, text):
         entry["text"] = text
+        self._drop_sound(entry)
+        entry.pop("failed", None)
+        entry.pop("tries", None)
         self._write("history.json", self.history)
         self.to_send(entry["time"][:10])
 
-    def drop(self, entry):
+    def drop(self, entry, keep_sound=False):
+        if not keep_sound:
+            self._drop_sound(entry)
         self.history = [h for h in self.history if h is not entry]
         self._write("history.json", self.history)
-        self.to_send(entry["time"][:10])
+        if not entry.get("failed"):
+            self.to_send(entry["time"][:10])
 
     def days(self):
         return self._read("stats.json", {})
@@ -230,8 +259,11 @@ class Store:
                 (str(row), "day in a row" if row == 1 else "days in a row"), (f"{stats.get(str(datetime.date.today()), [0])[0]:,}", "words today"), (f"{max(v[0] for v in stats.values()) if stats else 0:,}", "words on your best day")]
 
     def forget(self):
+        for h in self.history:
+            self._drop_sound(h)
         self.history = []
         self._write("history.json", [])
+        self.kept.tidy(())
 
 
 class Controller(QObject):
@@ -244,6 +276,7 @@ class Controller(QObject):
     fixed, lesson, said, drive_changed = Signal(str, str, bool), Signal(), Signal(str), Signal(str)
     sent, called, signed_in, newer = Signal(str, str), Signal(str), Signal(), Signal()
     retried, name_undone = Signal(str, str, str), Signal(list)
+    again_done, history_changed = Signal(object, str, str, str, bool), Signal()
 
     def __init__(self, store, engine):
         super().__init__()
@@ -288,6 +321,12 @@ class Controller(QObject):
         self.opener.submit(self._open_ahead)
         self.finished.connect(self._deliver)
         self.retried.connect(self._deliver_retry)
+        self.again_done.connect(self._deliver_again)
+        self._again_busy = False
+        self._finished_sounds = deque()
+        self._pending_sounds = set()
+        self._tidy_source = None
+        self._tidy_next = 0.0
         self.note_timer = QTimer(self, singleShot=True, timeout=lambda: self.set("idle"))
         self.language_note, self.recording = "", None
         self.language_timer = QTimer(self, singleShot=True, timeout=self._clear_language)
@@ -322,7 +361,8 @@ class Controller(QObject):
 
     def fix_entry(self, entry, text):
         """A dictation corrected on the Home page."""
-        got, old = fixes(entry["text"], entry["text"], text), entry["text"]
+        failed, old = bool(entry.get("failed")), entry["text"]
+        got = [] if failed else fixes(old, old, text)
         self.store.rewrite(entry, text)
         if not got or text == old:
             return
@@ -390,9 +430,46 @@ class Controller(QObject):
     def _guessing_names(self):
         return self.store["guess_names"] and bool(self.store["dictionary"])
 
+    def start_tidy(self, source=None):
+        self._tidy_source = source
+        self.tidy_sounds()
+
+    def tidy_sounds(self):
+        if self.session or self.phase == "working":
+            return
+        self._tidy_next = time.monotonic() + 3600
+        with_sound = [h for h in self.store.history if h.get("sound")]
+        gone = [h for i, h in enumerate(with_sound) if i >= KEEP_MOST or not self.store.kept.there(h["sound"])]
+        for h in gone:  # too old: nothing left to try again
+            del h["sound"]
+            h.pop("tries", None)
+        if gone:
+            self.store._write("history.json", self.store.history)
+            self.history_changed.emit()
+        used = {h["sound"] for h in with_sound if h.get("sound")} | set(self._pending_sounds)
+        if hasattr(self._tidy_source, "deleted_sounds"):
+            used.update(self._tidy_source.deleted_sounds())
+        threading.Thread(target=self.store.kept.tidy, args=(used,), daemon=True, name="tidy").start()
+
+    def _try_again(self):
+        remote = getattr(self.engine, "remote", None)
+        if (self.session or self.phase != "idle" or self._again_busy or time.monotonic() < getattr(self, "_again_after", 0)  # the next dictation often follows at once
+                or self.meeting_starting or (self.meeting and self.meeting.state != "done")
+                or not remote or not remote.ready or remote.failed or remote.loading):
+            return
+        entry = next((h for h in self.store.history if h.get("sound") and h.get("tries", 0) < 3), None)
+        if not entry:
+            return
+        self._again_busy = True
+        job = {"entry": entry, "sound": entry["sound"], "old_text": entry["text"], "mode": self.store["mode"], "auto": True}
+        self.worker.submit(self._run_again, job)
+
     def _idle(self):
         self._update()
         self.send_waiting()
+        if time.monotonic() >= self._tidy_next:
+            self.tidy_sounds()
+        self._try_again()
         self.worker.submit(self.engine.unload_if_idle, self.store["idle_minutes"])
         if not self.store["idle_minutes"]:
             self.engine.keep_awake(self.store["grammar"] or self._guessing_names())
@@ -439,8 +516,9 @@ class Controller(QObject):
             if i < len(self.store["rewrites"]) and self.store["rewrites"][i][1]:
                 self.edit(self.store["rewrites"][i][1])
         elif action == "again":
-            if self.store.history and not self.session:
-                self.worker.submit(self._again, self.store.history[0]["text"])
+            last = next((h for h in self.store.history if not h.get("failed")), None)
+            if last and not self.session:
+                self.worker.submit(self._again, last["text"])
         elif action == "shortcuts":
             self.changed.emit()
         elif action in ("cancel", "tap") and self.session:
@@ -532,6 +610,86 @@ class Controller(QObject):
         except Exception as e:
             log(e)
             self.finished.emit(e, "", "")
+
+    def retry_entry(self, entry, mode):
+        if not entry or not entry.get("sound") or self.session or self.phase == "working":
+            return
+        if self._again_busy:
+            return self.show("Already trying again. Wait a moment", 4)
+        self._again_busy = True
+        self.set("working")
+        job = {"entry": entry, "sound": entry["sound"], "old_text": entry["text"], "mode": mode, "auto": False}
+        self.worker.submit(self._run_again, job)
+
+    def _run_again(self, job):
+        try:
+            audio = self.store.kept.load(job["sound"])
+            if audio is None:
+                return self.again_done.emit(job, "", "", "The recording is no longer available", False)
+            if job["auto"] and self.session:
+                return self.again_done.emit(job, "", "", "stopped", False)
+            s = {"mode": job["mode"], "language": None, "texts": [], "cancelled": False, "edit": None,
+                 "retry": True, "again_job": job, "short": False, "audio": audio, "profile": {}}
+            if self.store["guess_names"] and self.store["dictionary"]:
+                try:
+                    self.engine.warm_editor()
+                except Exception as e:
+                    log(e)
+            rest = audio
+            while (n := cut_point(rest)) is not None:
+                if job["auto"] and self.session:
+                    return self.again_done.emit(job, "", "", "stopped", False)
+                self._piece(s, rest[:n])
+                if job["auto"] and s.get("by") and s["by"][-1] != "server":
+                    return self.again_done.emit(job, "", "", "", False)
+                rest = rest[n:]
+            if job["auto"] and self.session:
+                return self.again_done.emit(job, "", "", "stopped", False)
+            self._last(s, rest)
+        except Exception as e:
+            log(e)
+            self.again_done.emit(job, "", "", "That didn't work. Please try again", False)
+
+    def _save_sound(self, s, audio, text, failed_by_error=False):
+        """Keep the whole recording when a dictation failed or used the laptop with a server set up."""
+        if not self.store["keep_history"] or s.get("edit") or s.get("cancelled") or s.get("tap") or s.get("short") or s.get("retry") or s.get("again_job"):
+            return ""
+        kept = getattr(self.store, "kept", None)
+        if kept is None:
+            return ""
+        remote = getattr(self.engine, "remote", None)
+        whole = None
+        keep = failed_by_error or (bool(text) and remote is not None and "laptop" in s.get("by", ()))
+        if not keep and not text:
+            whole = _whole(s, audio)
+            try:
+                keep = bool(len(whole)) and float(np.abs(whole).max()) > 1e-4 and not self.engine.silent(whole)
+            except Exception as e:
+                log(e)
+        if not keep:
+            return ""
+        if whole is None:
+            whole = _whole(s, audio)
+        if not len(whole):
+            return ""
+        try:
+            name = kept.save(whole)
+            if hasattr(self, "_pending_sounds"):
+                self._pending_sounds.add(name)
+            return name
+        except Exception as e:
+            log(e)
+            return ""
+
+    def _push_sound(self, sound, failed=False):
+        self._finished_sounds.append((sound, failed))
+
+    def _kept_notice(self, why=""):
+        remote = getattr(self.engine, "remote", None)
+        if remote is not None and (remote.failed or not remote.ready):
+            self.show("I kept the recording. I'll try again when your server is back", 6)
+        else:
+            self.show((f"{why}. " if why else "") + "I kept the recording. Try again in Today", 6)
 
     def compose(self):
         """Ctrl+Alt+W: listen to what is needed, then write it where the cursor is."""
@@ -829,7 +987,7 @@ class Controller(QObject):
             s["before"] = language or (s.get("before") if s.get("before_mode") == mode else None)
             s["before_mode"] = mode
             s["texts"].append(text)
-            if text and getattr(self.engine, "remote", None) and s["by"][-1] == "laptop":
+            if text and getattr(self.engine, "remote", None) and s["by"][-1] == "laptop" and not s.get("again_job"):
                 s.setdefault("again", []).append((len(s["texts"]) - 1, len(s["by"]) - 1, audio, mode, language, place))
             if "used_modes" in s:
                 s["used_modes"].append(mode)
@@ -913,7 +1071,7 @@ class Controller(QObject):
                         live = None
             if not last_together(self, s, audio):
                 self._piece(s, audio, s.get("place"))
-            if s.get("again"):
+            if s.get("again") and not s.get("again_job"):
                 catch_up_all(self, s, max(0, min(3, s["stopped"] + 6 - time.monotonic())) if "stopped" in s else 3)
             mode = s.get("mode")
             if any(used != mode for used in s.get("used_modes", ())):
@@ -979,7 +1137,11 @@ class Controller(QObject):
             text = apply_corrections([[a, b.replace("\n", "\\n")] for a, b in d["snippets"]], text)
             if retry:
                 text = for_chat(text, style) if text else ""
-                return self.retried.emit(text, raw, "" if text else empty_reason(s["audio"], s["short"]))
+                reason = "" if text else empty_reason(s["audio"], s["short"])
+                if s.get("again_job"):
+                    by = s.get("by", ())
+                    return self.again_done.emit(s["again_job"], text, raw, reason, bool(by) and all(b == "server" for b in by))
+                return self.retried.emit(text, raw, reason)
             self.raw = raw
             typed, fitted, s["worded"] = "", False, time.monotonic()
             if text:
@@ -1024,6 +1186,9 @@ class Controller(QObject):
                     problem = s.get("mic_problem") or empty_reason(np.concatenate([*s.get("chunks", ()), audio]), s.get("short", False))
                 except Exception as e:
                     log(e)
+            if hasattr(self, "_save_sound"):
+                sound = "" if problem == "password" or not text and (enter or s.get("mic_problem")) else self._save_sound(s, audio, text)
+                self._push_sound(sound, bool(sound) and not text)
             self.finished.emit(None, text, problem or "")
             if not retry and s.get("by") and hasattr(self, "engine"):
                 note_dictation(self, s, live, problem)
@@ -1031,6 +1196,11 @@ class Controller(QObject):
                 self.watcher.submit(self._learn_voice, s["voice"])
         except Exception as e:
             log(e)
+            if s.get("again_job"):
+                return self.again_done.emit(s["again_job"], "", "", "That didn't work. Please try again", False)
+            if hasattr(self, "_save_sound"):
+                sound = self._save_sound(s, audio, "", failed_by_error=True)
+                self._push_sound(sound, bool(sound))
             self.finished.emit(e, "", "")
 
     def _learn_voice(self, audio):
@@ -1382,39 +1552,114 @@ class Controller(QObject):
             win.type_text(text, program)
 
     def _deliver(self, error, text, problem):
-        mic_problem = ""
-        if self.phase == "working" and not self.session:
-            mic_problem = self.note
+        self._again_after = time.monotonic() + 60
+        sound, failed = self._finished_sounds.popleft() if self._finished_sounds else ("", False)
+        try:
+            mic_problem = ""
+            if self.phase == "working" and not self.session:
+                mic_problem = self.note
+                self.set("idle")
+            if error:
+                if sound and failed:
+                    self.store.remember(FAILED, sound=sound, failed=True)
+                    self._kept_notice()
+                else:
+                    self.show("That didn't work. Please try again")
+            elif problem == "unedited":
+                self.show("The edit didn't work. Your text is unchanged")
+            elif problem == "entered":
+                pass
+            elif problem == "unwritten":
+                self.show("Couldn't write it. Your server may not be reachable; try again", 6)
+            elif problem == "moved":
+                if text:
+                    self.store.remember(text, self.raw, sound=sound)
+                    QGuiApplication.clipboard().setText(text)
+                    self.show(MOVED, 8)
+                elif sound and failed:
+                    self.store.remember(FAILED, sound=sound, failed=True)
+                    self._kept_notice()
+                else:
+                    self.show("You clicked or typed meanwhile", 8)
+                self.raw = ""
+            elif not text:
+                self.raw = ""
+                if sound and failed:
+                    self.store.remember(FAILED, sound=sound, failed=True)
+                    self._kept_notice(problem)
+                else:
+                    self.show({"password": "Lekhani doesn't type into password fields", "admin": "That app runs as administrator", "nowhere": "No text field"}.get(problem, problem or "Didn't hear anything"), 5)
+            elif problem == "password":
+                if sound:
+                    self.store.kept.drop(sound)
+                self.show("Lekhani doesn't type into password fields")
+                return
+            else:
+                self.store.remember(text, self.raw, sound=sound)
+                self.raw = ""
+                if problem:
+                    QGuiApplication.clipboard().setText(text)
+                    why = {"admin": "That app runs as administrator", "nowhere": "No text field"}.get(problem, "Couldn't type here")
+                    self.show(f"{why}. Click where you want it, then Ctrl+V", 8)
+                elif mic_problem:
+                    self.show(mic_problem, 6)
+        finally:
+            if sound:
+                self._pending_sounds.discard(sound)
+
+    def _deliver_again(self, job, text, raw, problem, all_server):
+        self._again_busy = False
+        auto, entry = job["auto"], job["entry"]
+        if not auto and self.phase == "working" and not self.session:
             self.set("idle")
-        if error:
-            self.show("That didn't work. Please try again")
-        elif problem == "unedited":
-            self.show("The edit didn't work. Your text is unchanged")
-        elif problem == "entered":
-            pass
-        elif problem == "unwritten":
-            self.show("Couldn't write it. Your server may not be reachable; try again", 6)
-        elif problem == "moved":
-            if text:
-                self.store.remember(text, self.raw)
-                QGuiApplication.clipboard().setText(text)
-            self.raw = ""
-            self.show(MOVED if text else "You clicked or typed meanwhile", 8)
-        elif not text:
-            self.raw = ""
-            self.show({"password": "Lekhani doesn't type into password fields", "admin": "That app runs as administrator", "nowhere": "No text field"}.get(problem, problem or "Didn't hear anything"), 5)
-        elif problem == "password":
-            self.show("Lekhani doesn't type into password fields")
+        if auto and problem == "stopped":
             return
-        else:
-            self.store.remember(text, self.raw)
-            self.raw = ""
-            if problem:
+        if not any(h is entry for h in self.store.history) or entry.get("text") != job["old_text"] or entry.get("sound") != job["sound"]:
+            return
+        try:
+            if auto:
+                if all_server and text:
+                    old = entry["text"]
+                    entry["text"] = text
+                    if raw and raw != text:
+                        entry["raw"] = raw
+                    else:
+                        entry.pop("raw", None)
+                    sound = entry.pop("sound", None)
+                    entry.pop("failed", None)
+                    entry.pop("tries", None)
+                    self.store._write("history.json", self.store.history)
+                    self.store.to_send(entry["time"][:10])
+                    if sound:
+                        self.store.kept.drop(sound)
+                    if text != old:
+                        self.show(f"Your text from {entry['time'][11:16]} is now more accurate. You find it in Today", 6)
+                    self.history_changed.emit()
+                else:
+                    entry["tries"] = entry.get("tries", 0) + 1
+                    self.store._write("history.json", self.store.history)
+            else:
+                if not text:
+                    self.show(problem or "Didn't hear anything", 5)
+                    return
+                entry["text"] = text
+                if raw and raw != text:
+                    entry["raw"] = raw
+                else:
+                    entry.pop("raw", None)
+                entry.pop("failed", None)
+                if all_server:
+                    sound = entry.pop("sound", None)
+                    entry.pop("tries", None)
+                    if sound:
+                        self.store.kept.drop(sound)
+                self.store._write("history.json", self.store.history)
+                self.store.to_send(entry["time"][:10])
                 QGuiApplication.clipboard().setText(text)
-                why = {"admin": "That app runs as administrator", "nowhere": "No text field"}.get(problem, "Couldn't type here")
-                self.show(f"{why}. Click where you want it, then Ctrl+V", 8)
-            elif mic_problem:
-                self.show(mic_problem, 6)
+                self.show("Copied. Press Ctrl+V to insert it")
+                self.history_changed.emit()
+        except Exception as e:
+            log(e)
 
     def _deliver_retry(self, text, raw, problem):
         if self.phase == "working" and not self.session:
@@ -1539,7 +1784,7 @@ def note_dictation(c, s, live, problem):
           + (f" (hearing {s['heard'] - s['stopped']:.1f}, wording {s['worded'] - s['heard']:.1f}, writing {time.monotonic() - s['worded']:.1f})" if "stopped" in s and "worded" in s else "")
           + (f", words there after {s['shown'] - s['stopped']:.1f} s" if "stopped" in s and "shown" in s else "") + (f", {problem}" if problem else ""))
     if here and remote and not problem:
-        c.said.emit("Your server didn't answer in time, so this text is less accurate")
+        c.said.emit("Your server didn't answer in time. I'll improve this text later" if c.store["keep_history"] else "Your server didn't answer in time, so this text is less accurate")
 
 
 class Pill(QWidget):
@@ -1912,7 +2157,12 @@ class Pill(QWidget):
         return offset.x() ** 2 + offset.y() ** 2 <= (cancel.width() / 2) ** 2
 
 
+LOGO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.ico")
+
+
 def icon():
+    if os.path.exists(LOGO):
+        return QIcon(LOGO)
     pm = QPixmap(64, 64); pm.fill(Qt.transparent)
     p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing); p.setPen(Qt.NoPen)
     p.setBrush(tone("fill")); p.drawRoundedRect(2, 14, 60, 36, 17, 17)
@@ -1925,6 +2175,10 @@ def icon():
 
 class App:
     def __init__(self, store=None, engine=None):
+        try:
+            win.own_app()
+        except OSError as e:
+            log(e)
         self.qt = QApplication.instance() or QApplication(sys.argv)
         self.qt.setApplicationDisplayName("Lekhani")
         self.qt.setQuitOnLastWindowClosed(False)
@@ -1952,7 +2206,7 @@ class App:
         self.menu.addSeparator()
         self.note_taker = self.menu.addAction("", self._meeting)
         self.menu.aboutToShow.connect(lambda: self.note_taker.setText("Stop the meeting and summarise" if self._listening() else "Take meeting notes"))
-        self.menu.addAction("Copy the last dictation", lambda: self.store.history and QGuiApplication.clipboard().setText(self.store.history[0]["text"]))
+        self.menu.addAction("Copy the last dictation", lambda: (last := next((h for h in self.store.history if not h.get("failed")), None)) and QGuiApplication.clipboard().setText(last["text"]))
         retry = self.menu.addMenu("Try the last recording again")
         self.c.retry_choices(retry)
         self.menu.aboutToShow.connect(lambda: retry.setEnabled(self.c.can_retry()))
@@ -1967,6 +2221,7 @@ class App:
         self.tray.show()
         self.qt.aboutToQuit.connect(self.c.clear_recording)
         self.qt.aboutToQuit.connect(lambda: self.c.quiet.close(2))
+        self.c.start_tidy(self.settings)
 
     def _fallback_window(self, reason):
         if self._swapped:
@@ -2028,6 +2283,26 @@ def migrate_windows_names(store, fresh):
         log(e)
 
 
+def show_logo():
+    """The shortcuts show BolType.ico next to BolType.py. When the logo is a new one, Windows is told to draw it again."""
+    try:
+        old = os.path.join(os.path.dirname(os.path.dirname(LOGO)), "BolType.ico")
+        with open(LOGO, "rb") as f:
+            logo = f.read()
+        same = False
+        if os.path.exists(old):
+            with open(old, "rb") as f:
+                same = f.read() == logo
+        if not same:
+            with open(old, "wb") as f:
+                f.write(logo)
+        named = [win.name_shortcut(path) for path in win.shortcuts()]
+        if not same or any(named):
+            win.icons_changed()
+    except OSError as e:
+        log(e)
+
+
 def main():
     if not win.only_copy():
         return 0
@@ -2043,6 +2318,8 @@ def main():
     if not app.store["welcomed"] or "--hidden" not in sys.argv:
         app.store["welcomed"] = True
         app.open_settings()
+    if "BOLTYPE_NAME" not in os.environ:
+        threading.Thread(target=show_logo, daemon=True, name="logo").start()
     app.c.worker.submit(app.c.engine.prepare, app.store["mode"], app.store["grammar"] or app.c._guessing_names())
     code = app.qt.exec()
     try:

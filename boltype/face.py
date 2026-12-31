@@ -234,6 +234,8 @@ class Face(QWidget):
         self._connect(c.level, self._on_level)
         if hasattr(c, "lesson"):
             self._connect(c.lesson, self._on_lesson)
+        if hasattr(c, "history_changed"):
+            self._connect(c.history_changed, self._on_history_changed)
         self._connect(QGuiApplication.styleHints().colorSchemeChanged, self._on_scheme_changed)
 
         self.scheme()
@@ -563,6 +565,9 @@ class Face(QWidget):
 
     # ---- stable history ids
 
+    def deleted_sounds(self):
+        return {entry["sound"] for entry, _ in self._deleted_history.values() if entry.get("sound")}
+
     def _entry_id(self, entry):
         key = id(entry)
         got = self._history_ids.get(key)
@@ -686,17 +691,22 @@ class Face(QWidget):
             return bool(self._recording_key)
         if key == "history":
             self._prune_history_ids()
+            can_retry = bool(c.can_retry())
             out = []
-            for h in s.history[:HISTORY_LIMIT]:
+            for i, h in enumerate(s.history[:HISTORY_LIMIT]):
                 t = h.get("time", "")
                 raw = h.get("raw", "")
                 text = h.get("text", "")
+                sound = bool(h.get("sound"))
                 out.append({
                     "id": self._entry_id(h),
                     "day": t[:10],
                     "time": t[11:16],
                     "text": text,
                     "exact": bool(raw and raw != text),
+                    "again": sound or (i == 0 and can_retry),
+                    "failed": bool(h.get("failed")),
+                    "sound": sound and h.get("tries", 0) < 3,  # it will still be tried again by itself
                 })
             return out
         if key == "keepHistory":
@@ -940,6 +950,9 @@ class Face(QWidget):
     def _on_retried(self, *_):
         self._mark("history", "canRetry", "phase", "seconds")
 
+    def _on_history_changed(self):
+        self._mark("history", "canRetry", "phase", "seconds")
+
     def _on_meeting_changed(self):
         self._update_clock()
         self._mark("meetings", "meeting", "folders", "recordingMeeting", "meetingOptions", "lists")
@@ -1055,6 +1068,15 @@ class Face(QWidget):
         entry_id = data.get("id", "")
         if type(mode_id) is not str or mode_id not in self.modes or (entry_id is not None and type(entry_id) is not str):
             return self._bad("retry")
+        if entry_id and self.store.history:
+            index, entry = self._find_history(entry_id)
+            if entry is None:
+                return
+            if entry.get("sound"):
+                return self.c.retry_entry(entry, mode_id)
+            if index == 0 and self.c.can_retry():
+                self.c.retry(mode_id)
+            return
         if self.c.can_retry():
             self.c.retry(mode_id)
 
@@ -1085,7 +1107,7 @@ class Face(QWidget):
         while len(self._deleted_history) > DELETED_LIMIT:
             oldest = next(iter(self._deleted_history))
             self._deleted_history.pop(oldest)
-        self.store.drop(entry)
+        self.store.drop(entry, keep_sound=True)
         self._prune_history_ids()
         self._mark("history")
 
@@ -1110,7 +1132,8 @@ class Face(QWidget):
         at = max(0, min(at, len(self.store.history)))
         self.store.history = self.store.history[:at] + [restored] + self.store.history[at:]
         self.store._write("history.json", self.store.history)
-        self.store.to_send(restored["time"][:10])
+        if not restored.get("failed"):
+            self.store.to_send(restored["time"][:10])
         self._mark("history")
 
     def _act_to_notes(self, data):

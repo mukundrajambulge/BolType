@@ -54,6 +54,7 @@ class FakeView(QWidget):
 
 
 class StubController(QObject):
+    start_tidy = Mock()
     changed = Signal()
     finished = Signal(object, str, str)
     retried = Signal(str, str, str)
