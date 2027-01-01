@@ -2693,5 +2693,22 @@ class NameGuesses(unittest.TestCase):
         editor.pick.assert_called_once()
 
 
+class EarlyLanguageTests(unittest.TestCase):
+    def test_windows_gives_full_speed(self):
+        from boltype import win
+        self.assertTrue(win.full_speed())
+
+    def test_the_language_is_checked_while_speaking(self):
+        from types import SimpleNamespace as NS
+        from boltype.app import Controller
+        for remote, strong, parts, asks in ((None, True, 100, True), (None, True, 99, False), (None, False, 500, False), (object(), True, 60, True), (object(), True, 59, False)):
+            asked = []
+            r = NS(parts=[0] * parts, warning=lambda since: "", lost=lambda: False, peek=lambda: "sound", take=lambda: None)
+            s = {"recorder": r, "mode": "auto", "mic_started": 0, "started": time.time()}
+            c = NS(session=s, note="", phase="recording", engine=NS(remote=remote), _strong=lambda: strong, _language="language", worker=NS(submit=lambda *a: asked.append(a)))
+            Controller._tick(c); Controller._tick(c)
+            self.assertEqual(asked, [("language", s, "sound")] if asks else [], (parts, strong))
+
+
 if __name__ == "__main__":
     unittest.main()

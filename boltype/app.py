@@ -928,7 +928,8 @@ class Controller(QObject):
         if r and not s.get("recovering") and r.lost():
             s["recovering"] = True
             self.opener.submit(self._recover_mic, s)
-        if r and self.engine.remote and s["mode"] == "auto" and not s.get("asked") and len(r.parts) >= 60:  # 3 s
+        enough = 60 if self.engine.remote else 100 if self._strong() else None  # 3 s, or the 5 s that engine.language() listens to
+        if r and enough and s["mode"] == "auto" and not s.get("asked") and len(r.parts) >= enough:
             s["asked"] = True
             self.worker.submit(self._language, s, r.peek())
         live = s.get("live")
@@ -2282,6 +2283,10 @@ def main():
         return 0
     sys.excepthook = lambda t, e, tb: log(e)
     fresh = not os.path.isdir(FOLDER)
+    try:
+        win.full_speed()
+    except Exception as e:  # an older Windows
+        log(e)
     store = Store()
     store.add_waiting()
     if "BOLTYPE_NAME" not in os.environ:

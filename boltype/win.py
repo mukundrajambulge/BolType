@@ -272,6 +272,19 @@ def _harmless_key():
         user32.keybd_event(0xE8, 0, flags, 0)
 
 
+class _POWER(ctypes.Structure):
+    _fields_ = [("version", w.ULONG), ("control", w.ULONG), ("state", w.ULONG)]
+
+
+def full_speed():
+    """On battery Windows slows down programs that aren't in front, and a dictation tool never is: finding out the language took
+    3 to 12 s instead of half a second. This says that somebody is waiting for the result. -> did it work?"""
+    k, how = ctypes.WinDLL("kernel32"), _POWER(1, 1, 0)  # execution speed: decided here, not slowed
+    k.GetCurrentProcess.restype = w.HANDLE
+    k.SetProcessInformation.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+    return bool(k.SetProcessInformation(k.GetCurrentProcess(), 4, ctypes.byref(how), ctypes.sizeof(how)))
+
+
 class KeyListener:
     """Notices the dictation key. Windows sends BolType a copy of each key press after the fact (raw input), so BolType can't
     delay or block the keyboard, even when it is busy or stuck. Other keys are only compared with Esc, never stored or sent."""
@@ -945,7 +958,7 @@ def migrate_shortcut(shell_folder):
         raise FileExistsError("The Lekhani shortcut points to a different program")
 
 
-VERSION = "65"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "66"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]
