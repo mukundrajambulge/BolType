@@ -2038,7 +2038,7 @@ class DictationFeatures(unittest.TestCase):
             engine = SimpleNamespace(transcribe=Mock(return_value=("मी येईन.", "mr")))
             c = SimpleNamespace(store=store, engine=engine, phase="idle", session=None, changed=Mock(),
                                 recording_timer=Mock(), show=Mock(), retried=Mock(), finished=Mock())
-            for name in ("_keep_recording", "can_retry", "retry", "_retry", "_piece", "_last", "_deliver_retry", "clear_recording"):
+            for name in ("_keep_recording", "can_retry", "retry", "_retry", "_strong", "_piece", "_last", "_deliver_retry", "clear_recording"):
                 setattr(c, name, getattr(app.Controller, name).__get__(c))
             c.set = lambda phase: setattr(c, "phase", phase)
             c.worker = SimpleNamespace(submit=lambda fn, *args: fn(*args))
@@ -2198,8 +2198,36 @@ class ShortWait(unittest.TestCase):
     def together(self, got, seconds=1, by="server"):
         s = dict(before_last=(np.zeros(6 * RATE), (0, 6 * RATE), "en", "auto", "we should meet to"), place=(6 * RATE, 7 * RATE), by=[by], upload="up",
                  used_modes=["auto"], mode="auto", texts=["we should meet to"], stopped=time.monotonic())
-        c = Mock(); c.engine.silent.return_value = False; c.engine.where = "server"; c.engine.transcribe.return_value = (got, "en")
+        c = Mock(); c.engine.silent.return_value = False; c.engine.where = by; c.engine.transcribe.return_value = (got, "en")
         return _app.last_together(c, s, np.zeros(int(seconds * RATE))), s["texts"], c.engine.transcribe
+
+    def test_meetings_are_cut_in_long_pieces(self):
+        from boltype.core import cut_long, RATE
+        talk, rest = lambda s: (np.random.default_rng(1).normal(0, .1, int(s * RATE))).astype(np.float32), lambda s: np.zeros(int(s * RATE), np.float32)
+        self.assertIsNone(cut_long(np.concatenate([talk(8), rest(1), talk(8)])))  # the pause comes too early
+        self.assertTrue(17 * RATE < cut_long(np.concatenate([talk(17), rest(1), talk(2)])) < 18 * RATE)
+        self.assertIsNone(cut_long(talk(27))); self.assertTrue(15 * RATE < cut_long(talk(40)) <= 28 * RATE)
+
+    def test_long_pieces_are_split_by_voice_ten_seconds_at_a_time(self):
+        from boltype.core import RATE
+        from boltype.meeting import turns
+        x, asked = np.random.default_rng(1).normal(0, .1, 25 * RATE).astype(np.float32), []
+        got = turns(x, lambda part: asked.append(len(part)) or [(0, len(part), None, 1)])
+        self.assertLessEqual(max(asked), 10 * RATE); self.assertEqual(sum(asked), len(x))
+        self.assertEqual((got[0][0], got[-1][1]), (0, len(x))); self.assertTrue(all(a[1] == b[0] for a, b in zip(got, got[1:])))
+
+    def test_a_recorder_cuts_the_way_it_is_told(self):
+        from boltype.core import cut_spoken, RATE
+        from boltype.recorder import Recorder
+        talk, rest = np.random.default_rng(1).normal(0, .1, 7 * RATE).astype(np.float32), np.zeros(RATE, np.float32)
+        for cut, expected in ((None, 7.5), (cut_spoken, 15.5)):
+            r = Recorder(lambda v: None); r.cut = cut or r.cut; r.parts = [talk, rest, talk, rest, talk[:RATE]]
+            self.assertAlmostEqual(len(r.take()) / RATE, expected, delta=.3)
+
+    def test_the_transcript_is_ready_for_another_ai(self):
+        from boltype.meeting import for_ai
+        text = for_ai({"title": "Budget", "started": "2027-01-01 10:00", "notes": "ask Asha", "lines": [{"at": 65, "who": "You", "text": "नमस्ते everyone"}]})
+        self.assertIn("[1:05] You: नमस्ते everyone", text); self.assertIn("ask Asha", text); self.assertIn("to-dos", text)
 
     def test_a_short_last_piece_is_heard_with_the_one_before(self):
         done, texts, ask = self.together("We should meet tomorrow.")
@@ -2207,6 +2235,8 @@ class ShortWait(unittest.TestCase):
         self.assertEqual(ask.call_args.kwargs["sent"], ("up", 0, 7 * RATE))
         self.assertEqual(self.together("We")[:2], (False, ["we should meet to"]))  # words would be lost
         self.assertFalse(self.together("we should meet to " * 6)[0])  # it says the same again and again
+        done, texts, ask = self.together("We should meet tomorrow.", by="big")  # the big model on this PC: nothing was sent
+        self.assertTrue(done); self.assertIsNone(ask.call_args.kwargs["sent"])
         for other in (dict(seconds=4), dict(by="laptop")):
             done, texts, ask = self.together("We should meet tomorrow.", **other)
             self.assertFalse(done or ask.called)

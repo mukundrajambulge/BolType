@@ -1318,7 +1318,7 @@ class Face(QWidget):
             return self._bad("meetingCopy")
         d = self._find_meeting(mid)
         if d is not None:
-            copy(meeting.markdown(d))
+            copy(meeting.for_ai(d) if data.get("for") == "ai" else meeting.transcript(d) if data.get("for") == "text" else meeting.markdown(d))
             self._tell("Copied")
 
     def _act_meeting_telegram(self, data):

@@ -9,6 +9,8 @@ import time
 
 import numpy as np
 
+from .core import RATE, cut_point
+
 FILE = "flex.gguf"
 # see server/worker.py: which style the model writes. Mixed: digits, English words in English letters.
 SLOTS, KEYS, MIXED = (2101, 2197, 2289), (b"noitn_id", b"notimestamp_id", b"nodiarize_id"), (8, 11, 13)
@@ -78,6 +80,10 @@ class Big:
                 if not lost(got) or len(wav) < 9600:
                     break
             self.used = time.time()
+        if (text is None or lost(text)) and len(wav) > 12 * RATE:  # a long piece can make it say the same again and again: then in shorter ones
+            n = cut_point(wav) or len(wav) // 2
+            parts = [self.transcribe(part, language, lost) for part in (wav[:n], wav[n:])]
+            text = " ".join(t for t in parts if t and not lost(t)) or text
         return text
 
     def rest(self):

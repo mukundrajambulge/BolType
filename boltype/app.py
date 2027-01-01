@@ -26,7 +26,7 @@ from .context import Context
 from .myvoice import MyVoice
 from .quiet import Quiet
 from .drive import Drive, Problem, day_page, notes_page, page
-from .core import enter_said, RATE, apply_corrections, code_words, cut_point, empty_reason, fit, for_chat, join, paragraphs, tidy, to_roman
+from .core import enter_said, RATE, apply_corrections, code_words, cut_long, cut_point, cut_spoken, empty_reason, fit, for_chat, join, paragraphs, tidy, to_roman
 from .engine import Engine
 from .learn import Learner, fixes, judge
 from .live import Live
@@ -600,7 +600,8 @@ class Controller(QObject):
                     self.engine.warm_editor()
                 except Exception as e:
                     log(e)
-            while (n := cut_point(audio)) is not None:
+            cut = cut_long if self._strong() else cut_point  # all of it is there already: long pieces are understood best
+            while (n := cut(audio)) is not None:
                 self._piece(s, audio[:n])
                 audio = audio[n:]
             self._last(s, audio)
@@ -630,7 +631,8 @@ class Controller(QObject):
             s = {"mode": job["mode"], "language": None, "texts": [], "cancelled": False, "edit": None,
                  "retry": True, "again_job": job, "short": False, "audio": audio, "profile": {}}
             rest = audio
-            while (n := cut_point(rest)) is not None:
+            cut = cut_long if self._strong() else cut_point
+            while (n := cut(rest)) is not None:
                 self._piece(s, rest[:n])
                 rest = rest[n:]
             self._last(s, rest)
@@ -758,6 +760,7 @@ class Controller(QObject):
             if remote:
                 r.fresh = []
                 s["upload"] = Upload(remote, r, lambda: self.engine.remote is remote and not s["cancelled"])
+            r.cut = cut_spoken if not remote and self._strong() else cut_point
             if ready and ready[0] == chosen and (not chosen or chosen == r.name):
                 try:
                     started = self.inputs.start(r)
@@ -1678,17 +1681,20 @@ SERVER_LAST = 4.5  # seconds after the key: from then on this PC writes what the
 
 
 def last_together(self, s, audio):
-    """A last piece of a word or two says little on its own: the server hears it better together with the piece before. -> did it work?"""
+    """A last piece of a word or two says little on its own: the big model hears it better together with the piece before. -> did it work?"""
     before, place = s.get("before_last"), s.get("place")
-    if not before or len(audio) >= 3 * RATE or not s.get("by") or s["by"][-1] != "server" or not s.get("upload") or any(m != s["mode"] for m in s.get("used_modes", ())):
+    if not before or len(audio) >= 3 * RATE or not s.get("by") or any(m != s["mode"] for m in s.get("used_modes", ())):
+        return False
+    by = s["by"][-1]
+    if by != "big" and (by != "server" or not s.get("upload")):
         return False
     wav, where, language, mode, text = before
-    if not text or not place or not where or where[1] != place[0] or mode != s["mode"] or len(wav) + len(audio) > 10 * RATE or self.engine.silent(audio):
+    if not text or not place or not where or where[1] != place[0] or mode != s["mode"] or len(wav) + len(audio) > (12 if by == "big" else 10) * RATE or self.engine.silent(audio):
         return False
     until = lambda: s["stopped"] + SERVER_LAST - 1.5 if "stopped" in s else None
-    got, _ = self.engine.transcribe(np.concatenate([wav, audio]), mode, language, sent=(s["upload"], where[0], place[1]), until=until)
+    got, _ = self.engine.transcribe(np.concatenate([wav, audio]), mode, language, sent=(s["upload"], where[0], place[1]) if by == "server" else None, until=until)
     words, had = len(got.split()), len(text.split())
-    if self.engine.where != "server" or words < 0.85 * had or words > had + 5 * len(audio) / RATE + 3:  # the model lost some, or says the same thing again and again
+    if self.engine.where != by or words < 0.85 * had or words > had + 5 * len(audio) / RATE + 3:  # the model lost some, or says the same thing again and again
         return False
     s["texts"][-1:] = [got, ""]
     if "used_modes" in s:

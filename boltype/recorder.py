@@ -18,7 +18,7 @@ class Recorder:
         self.started = self.last_block = clock()
         self.signal = self.speech = self.inactive = False
         self.warm, self.failed = False, set()
-        self.quiet_frames = 0
+        self.quiet_frames, self.cut = 0, cut_point
         self.fresh, self.heard, self.taken, self.place = None, 0, 0, (0, 0)  # for sending it while it is spoken, see remote.Upload
 
     def block(self, data, frames, when, status):
@@ -58,7 +58,7 @@ class Recorder:
                 return None
             parts, self.parts = self.parts, []
         x = np.concatenate(parts) if parts else np.zeros(0, np.float32)
-        n = len(x) if everything else cut_point(x)
+        n = len(x) if everything else self.cut(x)
         if n is None or n < len(x):
             with self.lock:
                 self.parts.insert(0, x if n is None else x[n:])

@@ -61,6 +61,17 @@ def _lost(text):
     return "REDACTED" in text or not re.search(r"\w", text) or _runaway(text)
 
 
+_ENGLISH = set("आई थिंक देयर इज इज़ द वी यू टू अ दैट दिस व्हाट हैव हैज़ नॉट नीड ओके एंड ऑफ फॉर इट इट्स सो बट डू कैन विल विद योर शी वॉज़ आर".split())
+
+
+def english(text):
+    """English with an Indian accent is often taken for Hindi or Marathi; the big model then writes "आई थिंक देयर इज".
+    -> (how much of it is English, from 0 to 1; is some of that in Devanagari)"""
+    words = re.findall(r"[A-Za-z]+|[\u0900-\u097f]+", text)
+    wrong = sum(w in _ENGLISH for w in words)
+    return (wrong + sum(w.isascii() for w in words)) / max(1, len(words)), wrong > 0
+
+
 def _runaway(text):
     """Now and then the big model says the same few words again and again."""
     words = text.lower().split()
@@ -268,6 +279,15 @@ class Engine:
                 text = early.result() if early else None
                 if not early or language != guess:
                     text = self.big.transcribe(wav, language, _lost)
+                    share, wrong = english(text or "") if mode == "auto" and language != "en" else (0, False)
+                    if share >= 0.7 and wrong:  # it was English after all
+                        again = early.result() if early and guess == "en" else self.big.transcribe(wav, "en", _lost)
+                        if again and not _lost(again):
+                            text, language = again, "en"
+                    if share >= 0.9 and len(text.split()) >= 4:
+                        language = "en"
+                    if mode == "auto":
+                        self.spoken = language
             except Exception as e:
                 self.trouble(e)
             if text is not None and (not _lost(text) or int(self.voices.speech(wav).sum()) < 5):

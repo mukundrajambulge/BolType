@@ -77,6 +77,26 @@ def cut_point(x):
     return LIMIT - SEARCH + int(starts[np.argmin(c[starts + WINDOW] - c[starts])]) + WINDOW // 2
 
 
+def cut_spoken(x):
+    """The same while somebody waits for the text: a little shorter, or the last piece takes too long."""
+    return cut_long(x, 9, 16)
+
+
+def cut_long(x, least=15, most=28):
+    """Where to cut a meeting: the big model makes fewer mistakes when it hears more at once, and nobody waits for the last word.
+    In the first pause of half a second after 15 s, or else at the quietest 0.5 s before 28 s. None: not yet."""
+    if len(x) < (least + 1) * RATE:
+        return None
+    db = levels(x[:most * RATE])
+    quiet = db < np.percentile(db, 95) - 18
+    for i in range(least * 10, len(db) - 4):
+        if quiet[i:i + 5].all():
+            return int((i + 2.5) * WINDOW)
+    if len(x) < most * RATE:
+        return None
+    return int((min(range(least * 10, len(db) - 4), key=lambda i: db[i:i + 5].mean()) + 2.5) * WINDOW)
+
+
 def slower(x, factor=1.25):
     """The same voice at the same pitch, stretched out: very fast speech becomes readable for the models."""
     n, hop, seek = 640, 320, 160

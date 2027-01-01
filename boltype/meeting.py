@@ -10,7 +10,7 @@ from math import log
 
 import numpy as np
 
-from .core import RATE, cut_point, fluent, levels, sound_key, tidy
+from .core import RATE, cut_long, cut_point, fluent, levels, sound_key, tidy
 from .loopback import Loopback
 from .voices import SAME, group
 
@@ -59,6 +59,16 @@ def markdown(data):
         if text.strip():
             out += f"\n## {name}\n{text.strip()}\n"
     return out
+
+
+FOR_AI = ("Below is the transcript of a meeting, lecture or call. A computer wrote it down and sometimes misheard words. It may mix English, Hindi and Marathi. "
+          "Write clear notes: a short summary, the decisions, the to-dos (who, what, until when) and the open questions. Use only what is in the transcript.")
+
+
+def for_ai(data):
+    """The whole transcript, ready to paste into ChatGPT, Claude or another AI."""
+    notes = f"\n\nMy own notes:\n{data['notes'].strip()}" if data["notes"].strip() else ""
+    return f"{FOR_AI}\n\n{data['title']}, {data['started']}{notes}\n\nTranscript:\n{transcript(data)}"
 
 
 def speakers(data):
@@ -168,6 +178,30 @@ def is_echo(mic, pc, start):
     return best > 0.7
 
 
+def sections(x):
+    """-> [(from, to)] of at most 10 s, cut in pauses."""
+    out, at = [], 0
+    while at < len(x):
+        n = (cut_point(x[at:]) if len(x) - at > 10 * RATE else None) or len(x) - at
+        out.append((at, at + n))
+        at += n
+    return out
+
+
+def turns(x, ask):
+    """Who speaks when. `ask` can only listen to 10 s at a time; one_by_one() puts one person's parts together again."""
+    return [(at + a, at + b, voice, seconds) for at, end in sections(x) for a, b, voice, seconds in ask(x[at:end])]
+
+
+def without_echo(x, pc, start):
+    """Parts of a long piece in which the microphone only heard the loudspeakers become silence. start: where x begins, in samples."""
+    x = x.copy()
+    for a, b in sections(x):
+        if is_echo(x[a:b], pc, (start + a) // 1600):
+            x[a:b] = 0
+    return x
+
+
 class Track:
     """What came in from one side and isn't text yet."""
 
@@ -178,13 +212,13 @@ class Track:
         with self.lock:
             self.parts.append(x)
 
-    def take(self, everything=False):
+    def take(self, everything=False, cut=cut_point):
         """-> (where it starts, samples) or None"""
         with self.lock:
             if not self.parts:
                 return None
             x = np.concatenate(self.parts)
-            n = cut_point(x) or (len(x) if everything else 0)
+            n = cut(x) or (len(x) if everything else 0)
             self.parts = [x[n:]] if n < len(x) else []
             if not n:
                 return None
@@ -308,8 +342,9 @@ class Meeting:
         self.changed()
 
     def _pieces(self, everything=False):
+        cut = cut_long if getattr(self.engine, "strong", False) is True else cut_point
         for track, who in ((self.pc, "Others"), (self.mic, "You")):
-            while (everything or not self.ending.is_set()) and (piece := track.take(everything)):
+            while (everything or not self.ending.is_set()) and (piece := track.take(everything, cut)):
                 at, x = piece
                 if self.until is not None:
                     x = x[:max(0, self.until - at)]
@@ -319,13 +354,17 @@ class Meeting:
 
     def _piece(self, who, at, x, everything):
         mic = who == "You"
-        if len(x) < RATE // 5 or self.engine.silent(x) or mic and self.loop and is_echo(x, self.pc.loud, at // 1600):
+        if len(x) < RATE // 5 or self.engine.silent(x):
             return
+        if mic and self.loop:
+            x = without_echo(x, self.pc.loud, at)
+            if self.engine.silent(x):
+                return
         while self.busy() and not everything and not self.ending.is_set():
             time.sleep(0.1)
             self._listen()
         d = self.settings
-        for a, b, voice, seconds in one_by_one(self.engine.turns(x)) or [(0, len(x), None, len(x) / RATE)]:
+        for a, b, voice, seconds in one_by_one(turns(x, self.engine.turns)) or [(0, len(x), None, len(x) / RATE)]:
             long = seconds >= 2.5  # the language can't be heard in a word or two: then the one of before
             text, language = self.engine.transcribe(x[a:b], d["mode"], None if long or d["mode"] != "auto" else self.language.get(who))
             if long and language:

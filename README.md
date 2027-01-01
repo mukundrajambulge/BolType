@@ -30,6 +30,7 @@ Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed
 - **Meetings** can go into folders and be searched, and summaries can be written in English, Marathi or Hindi (Meetings page > Options).
 - **Ask all your meetings:** searches saved meetings or the selected folder, answers with meeting links, and shows the passages if your server is unavailable.
 - **What did I miss?:** catch up on the last 5 minutes, 15 minutes, or the whole meeting while notes are still being taken.
+- **Copy for ChatGPT or Claude:** the Transcript tab of a finished meeting copies the whole transcript, alone or with instructions for clear notes. Works without a server.
 - **Write the summary again in…:** rewrite a finished meeting in English, Marathi or Hindi and keep your notes, speaker names and completed to-dos.
 - **Only this laptop:** Settings > Where speech becomes text. Nothing goes to the server then; AI writing, grammar and summaries are off.
 - **Your own shortcuts:** Settings > Shortcuts. Click a box and press the new keys; empty means off.

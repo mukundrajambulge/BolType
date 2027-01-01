@@ -46,6 +46,25 @@ class BigTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.ready(RuntimeError("no")).transcribe(np.zeros(2 * RATE), "en", _lost)
 
+    def test_english_in_indian_letters_is_heard_again_as_english(self):
+        wav = np.random.default_rng(1).normal(0, .1, 3 * RATE).astype(np.float32)
+        answers = {"hi": "आई थिंक देयर इज अ problem", "en": "I think there is a problem"}
+        for spoken in (None, "en", "mr"):
+            e = self.engine(""); e.language.return_value = "hi"; e.spoken = spoken; e.big.transcribe = Mock(side_effect=lambda w, language, lost: answers.get(language, "x"))
+            self.assertEqual(e.transcribe(wav), ("I think there is a problem", "en")); self.assertEqual(e.spoken, "en")
+            self.assertEqual(e.big.transcribe.call_count, {None: 2, "en": 2, "mr": 3}[spoken])
+        for real in ("मला हे problem आहे so please check करा", "आई आली का घरी"):  # real Marathi stays
+            answers["hi"] = real; e = self.engine(""); e.language.return_value = "hi"; e.big.transcribe = Mock(side_effect=lambda w, language, lost: answers[language])
+            self.assertEqual(e.transcribe(wav), (real, "hi"))
+        e = self.engine(""); e.big.transcribe = Mock(return_value="आई थिंक देयर इज अ problem")
+        self.assertEqual(e.transcribe(wav, "mr")[0], "आई थिंक देयर इज अ problem")  # Marathi was chosen in Settings
+
+    def test_a_long_piece_that_fails_is_heard_in_shorter_ones(self):
+        again = type("OutputRepetition", (Exception,), {})
+        b = self.ready(again(), again(), "the first half", "and the second")
+        self.assertEqual(b.transcribe(np.random.default_rng(1).normal(0, .1, 20 * RATE).astype(np.float32), "en", _lost), "the first half and the second")
+        self.assertEqual(sum(len(c[0][0]) for c in b.session.run.call_args_list[2:]), 20 * RATE)
+
     def engine(self, answer):
         e = Engine(); e.remote = e.editor = None; e._voices = NS(speech=lambda w: np.ones(30, bool))
         e.language = Mock(return_value="mr"); e._here = Mock(return_value=("small words", "mr")); e.trouble = Mock()

@@ -1902,7 +1902,7 @@
 
     const startBtn = $('btnStartMeeting');
     if (rec && rec.state === 'listening') {
-      startBtn.textContent = 'Stop and summarise';
+      startBtn.textContent = (state.meetingOptions || {}).canAsk ? 'Stop and summarise' : 'Stop notes';
     } else if (rec && (rec.state === 'starting' || rec.state === 'finishing' || rec.state === 'summing up')) {
       startBtn.textContent = rec.state === 'starting' ? 'Starting…' : rec.state === 'finishing' ? 'Finishing…' : 'Summarising…';
     } else {
@@ -1998,6 +1998,7 @@
 
     // Hide Stop & What did I miss while starting / finishing / summing up; All meetings stays usable
     $('btnStopMeeting').hidden = !isListening;
+    $('btnStopMeeting').textContent = (state.meetingOptions || {}).canAsk ? 'Stop and summarise' : 'Stop notes';
     $('btnMissSummary').hidden = !isListening;
     $('btnMissSummary').disabled = !!(state.thinking || !(state.meetingOptions && state.meetingOptions.canAsk));
     if (!isListening) {
@@ -2419,6 +2420,13 @@
     if (!state.meeting) return;
     act('meetingCopy', { id: state.meeting.id });
     setStatus(meetingStatusEl, 'Copied', 'meeting');
+  });
+  [['btnCopyTranscript', 'text', 'Transcript copied'], ['btnCopyForAi', 'ai', 'Copied. Paste it into ChatGPT or Claude']].forEach(([id, kind, done]) => {
+    $(id).addEventListener('click', () => {
+      if (!state.meeting) return;
+      act('meetingCopy', { id: state.meeting.id, for: kind });
+      setStatus(meetingStatusEl, done, 'meeting');
+    });
   });
   $('btnMeetingSaveFile').addEventListener('click', () => {
     if (!state.meeting) return;
