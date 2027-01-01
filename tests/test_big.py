@@ -53,11 +53,38 @@ class BigTests(unittest.TestCase):
             e = self.engine(""); e.language.return_value = "hi"; e.spoken = spoken; e.big.transcribe = Mock(side_effect=lambda w, language, lost: answers.get(language, "x"))
             self.assertEqual(e.transcribe(wav), ("I think there is a problem", "en")); self.assertEqual(e.spoken, "en")
             self.assertEqual(e.big.transcribe.call_count, {None: 2, "en": 2, "mr": 3}[spoken])
-        for real in ("मला हे problem आहे so please check करा", "आई आली का घरी"):  # real Marathi stays
-            answers["hi"] = real; e = self.engine(""); e.language.return_value = "hi"; e.big.transcribe = Mock(side_effect=lambda w, language, lost: answers[language])
-            self.assertEqual(e.transcribe(wav), (real, "hi"))
+        for real, which in (("मला हे problem आहे so please check करा", "mr"), ("आई आली का घरी", "hi")):  # real Marathi stays
+            answers["hi"] = answers["mr"] = real; e = self.engine(""); e.language.return_value = "hi"; e.big.transcribe = Mock(side_effect=lambda w, language, lost: answers[language])
+            self.assertEqual(e.transcribe(wav), (real, which))
         e = self.engine(""); e.big.transcribe = Mock(return_value="आई थिंक देयर इज अ problem")
         self.assertEqual(e.transcribe(wav, "mr")[0], "आई थिंक देयर इज अ problem")  # Marathi was chosen in Settings
+
+    def test_a_wrong_language_is_noticed_in_the_text_and_heard_again(self):
+        wav = np.random.default_rng(1).normal(0, .1, 3 * RATE).astype(np.float32)
+        def ask(picked, answers, spoken=None, marathi=False):
+            e = self.engine(""); e.language.return_value = picked; e.spoken, e.marathi = spoken, marathi
+            e.big.transcribe = Mock(side_effect=lambda w, language, lost: answers[language]); return e, e.transcribe(wav), [c[0][1] for c in e.big.transcribe.call_args_list]
+        marathi = "मला असं वाटतं की आपण ते करून बघू"
+        e, got, asked = ask("hi", {"hi": "मुझे ऐसा वाटते है कि आपन ते मला", "mr": marathi})
+        self.assertEqual((got, asked, e.marathi, e.spoken), ((marathi, "mr"), ["hi", "mr"], True, "mr"))
+        self.assertEqual(ask("hi", {"mr": marathi}, "mr", True)[2], ["mr"])  # known by now: once is enough
+        hindi = "अगर तुम भी चाहते हो तो ये बताओ"
+        e, got, asked = ask("hi", {"hi": hindi}); self.assertEqual((got, asked, e.marathi), ((hindi, "hi"), ["hi"], False))
+        self.assertEqual(ask("en", {"en": "Agar tum bhi chahte ho to ye batao ki kya hai", "hi": hindi})[1], (hindi, "hi"))
+        mixed = "We need a real enemy type like a vampire hunter with the sword ani te je nature solutions aahe na"
+        self.assertEqual(ask("en", {"en": mixed, "mr": marathi})[1], (marathi, "mr"))  # the language changes in the middle
+        self.assertEqual(ask("en", {"en": "REDACTED", "mr": marathi})[1], (marathi, "mr"))
+        english = "I want to talk to the team about the plan and the budget, so let us meet"
+        self.assertEqual(ask("en", {"en": english}, "en", True)[1:], ((english, "en"), ["en"]))
+
+    def test_the_languages_of_earlier_dictations_are_expected(self):
+        marathi, english, hindi = "मला असं वाटतं की आपण ते करून बघू", "Let us meet tomorrow at the office", "अगर तुम भी चाहते हो तो ये बताओ"
+        for texts, expected in (([english, marathi], ("en", True)), (["ok", marathi], ("mr", True)), ([hindi], ("hi", False)), ([], (None, False))):
+            e = Engine(); e.remember(texts); self.assertEqual((e.spoken, e.marathi), expected)
+        e = self.engine(""); e.language.return_value = "mr"; e.remember([marathi]); e.big.transcribe = Mock(return_value=marathi)
+        self.assertEqual(e.transcribe(np.random.default_rng(1).normal(0, .1, 3 * RATE).astype(np.float32)), (marathi, "mr")); e.big.transcribe.assert_called_once()
+        e = Engine(); e.marathi = True; e.spoken = "mr"; e._here = Mock(return_value=("x", "hi"))
+        self.assertEqual(e.language(np.ones(3 * RATE)), "mr"); e._here.assert_called_once()  # no second check needed
 
     def test_a_long_piece_that_fails_is_heard_in_shorter_ones(self):
         again = type("OutputRepetition", (Exception,), {})

@@ -72,6 +72,20 @@ def english(text):
     return (wrong + sum(w.isascii() for w in words)) / max(1, len(words)), wrong > 0
 
 
+# Marathi heard as Hindi becomes a jumble of both, and Hindi or Marathi heard as English comes out in English letters.
+_MARATHI = set("मला त्याला तुला आहे आहेत नाही मध्ये आणि पण आपलं आपल्या आपल्याला त्याच्या त्याचं त्याची काय नको म्हणजे असं वाटतं करून कसं सगळं याच्या".split())
+_LATIN_MARATHI = set("aahe ahe aahet nahiye ani aani mala tula kaay tyala majhe majha mhanje madhye aaplya aapan karun pahije".split())
+_LATIN_HINDI = set("hai hain nahi nahin aur mein mujhe ki ka ke ko se bhi tum aap raha rahi kya jo toh yeh woh pan kay kai te je na la cha che chi kar".split()) | _LATIN_MARATHI
+
+
+def signs(text, words, letter=" ", near=None):
+    """How much of the text is made of these words, from 0 to 1. near: in the stretch of so many words that has most of them,
+    because people change the language in the middle of a sentence."""
+    found = [w.lower() in words or letter in w for w in re.findall(r"[A-Za-z]+|[\u0900-\u097f]+", text)]
+    near = min(near or len(found), len(found))
+    return max((sum(found[i:i + near]) for i in range(len(found) - near + 1)), default=0) / max(1, near)
+
+
 def _runaway(text):
     """Now and then the big model says the same few words again and again."""
     words = text.lower().split()
@@ -81,6 +95,7 @@ def _runaway(text):
 
 class Engine:
     """mode: auto (Hindi, Marathi or English), hi, mr (each with English mixed in) or en."""
+    marathi = False  # does this user speak Marathi? see _right()
 
     def __init__(self, folder=None):
         self.folder = folder or models_folder()
@@ -203,6 +218,8 @@ class Engine:
         expected = "en" if mode == "en" else self.spoken  # "English" set and Marathi spoken: the big model would write nonsense
         wav = boost(np.asarray(wav[:5 * RATE], np.float32))
         got = self._here(wav, mode, 1)[1]
+        if got == "hi" and self.marathi and mode == "auto":
+            got = "mr"  # see _right()
         if expected and got != expected:  # people seldom change it: make sure
             got = self._here(wav, mode)[1]
         return got
@@ -276,18 +293,11 @@ class Engine:
             if mode == "auto":
                 self.spoken = language
             try:
-                text = early.result() if early else None
-                if not early or language != guess:
-                    text = self.big.transcribe(wav, language, _lost)
-                    share, wrong = english(text or "") if mode == "auto" and language != "en" else (0, False)
-                    if share >= 0.7 and wrong:  # it was English after all
-                        again = early.result() if early and guess == "en" else self.big.transcribe(wav, "en", _lost)
-                        if again and not _lost(again):
-                            text, language = again, "en"
-                    if share >= 0.9 and len(text.split()) >= 4:
-                        language = "en"
-                    if mode == "auto":
-                        self.spoken = language
+                heard = {guess: early.result} if early else {}
+                hear = lambda which: heard[which]() if which in heard else self.big.transcribe(wav, which, _lost)
+                text, language = self._right(hear, language) if mode == "auto" else (hear(language), language)
+                if mode == "auto":
+                    self.spoken = language
             except Exception as e:
                 self.trouble(e)
             if text is not None and (not _lost(text) or int(self.voices.speech(wav).sum()) < 5):
@@ -296,6 +306,37 @@ class Engine:
         text, language = self._here(wav, mode)
         if too_fast(wav, text):
             text, language = self._here(slower(wav), mode)
+        return text, language
+
+    def remember(self, texts):
+        """Earlier dictations, newest first: which languages to expect, so that the first one after a start isn't heard twice."""
+        texts = [t for t in texts if t and len(t.split()) >= 4][:40]
+        self.marathi = self.marathi or any(signs(t, _MARATHI, "ळ") >= 0.08 for t in texts)
+        if texts and not self.spoken:
+            indian = re.search(r"[\u0900-\u097f]", texts[0])
+            self.spoken = "en" if not indian else "mr" if self.marathi else "hi"
+
+    def _right(self, hear, language):
+        """The small models often mistake one of the three languages for another. What the big model then writes shows it: it is heard again.
+        hear(language) -> text. -> (text, language)"""
+        if language == "hi" and self.marathi:  # somebody who speaks Marathi; Hindi comes out just as well this way
+            language = "mr"
+        text, first = hear(language), language
+        if text and language == "en" and (_lost(text) or signs(text, _LATIN_HINDI, near=8) >= 0.37):
+            language = "mr" if self.marathi or _lost(text) or signs(text, _LATIN_MARATHI) > 0 else "hi"
+            text = hear(language) or text
+        if text and language == "hi" and signs(text, _MARATHI, "ळ") >= 0.03:
+            language, text = "mr", hear("mr") or text
+        if language == "mr" and signs(text or "", _MARATHI, "ळ") >= 0.08:
+            self.marathi = True
+        if text and language != "en":
+            share, wrong = english(text)
+            if share >= 0.7 and wrong and first != "en":  # it was English after all
+                again = hear("en")
+                if again and not _lost(again):
+                    return again, "en"
+            if share >= 0.9 and len(text.split()) >= 4:
+                language = "en"
         return text, language
 
     def unload_if_idle(self, minutes):

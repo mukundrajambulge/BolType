@@ -288,6 +288,11 @@ class Controller(QObject):
         if store["only_here"]:
             engine.only_here(True)
         engine.trouble = log
+        try:
+            if hasattr(engine, "remember"):
+                engine.remember([h.get("raw") or h.get("text") or "" for h in store.history[:80]])
+        except Exception as e:
+            log(e)
         self.phase, self.note, self.levels, self.session = "idle", "", [0.0] * 14, None
         self.worker = ThreadPoolExecutor(1, "dictation")
         self.last_window, self.last_text = None, ""
