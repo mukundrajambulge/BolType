@@ -248,7 +248,8 @@ class Engine:
         if self.silent(wav):
             return "", None
         place = sent and (*sent, gain(np.asarray(wav, np.float32)))
-        wav = boost(np.asarray(wav, np.float32))
+        heard_at = np.asarray(wav, np.float32)
+        wav = boost(heard_at)
         remote = self.remote
         if remote and remote.failed:  # not reachable a moment ago: this PC does it, without waiting, and looks for the server meanwhile
             if time.time() - remote.failed > remote.PAUSE and not remote.lock.locked():
@@ -296,6 +297,11 @@ class Engine:
                 heard = {guess: early.result} if early else {}
                 hear = lambda which: heard[which]() if which in heard else self.big.transcribe(wav, which, _lost)
                 text, language = self._right(hear, language) if mode == "auto" else (hear(language), language)
+                if text is None or _lost(text):
+                    short = self._spoken_part(heard_at)
+                    if short is not None:
+                        again = lambda which: self.big.transcribe(short, which, _lost)
+                        text, language = self._right(again, language) if mode == "auto" else (again(language), language)
                 if mode == "auto":
                     self.spoken = language
             except Exception as e:
@@ -307,6 +313,17 @@ class Engine:
         if too_fast(wav, text):
             text, language = self._here(slower(wav), mode)
         return text, language
+
+    def _spoken_part(self, wav):
+        """A few words in a long silence make the big model give up: only the part with the words, or None if that doesn't help.
+        Hardly audible sound is left alone, the model invents words for it."""
+        if np.abs(wav).max() < 0.01:
+            return None
+        said = np.flatnonzero(self.voices.speech(boost(wav)))  # every 0.1 s
+        if len(said) < 5:
+            return None
+        part = wav[max(0, said[0] - 5) * (RATE // 10):(said[-1] + 6) * (RATE // 10)]
+        return boost(part) if len(part) <= len(wav) - RATE // 2 else None
 
     def remember(self, texts):
         """Earlier dictations, newest first: which languages to expect, so that the first one after a start isn't heard twice."""

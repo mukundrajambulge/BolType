@@ -77,6 +77,15 @@ class BigTests(unittest.TestCase):
         english = "I want to talk to the team about the plan and the budget, so let us meet"
         self.assertEqual(ask("en", {"en": english}, "en", True)[1:], ((english, "en"), ["en"]))
 
+    def test_a_few_words_in_a_long_silence(self):
+        said = np.zeros(100, bool); said[40:60] = True
+        wav = np.random.default_rng(1).normal(0, .05, 10 * RATE).astype(np.float32)
+        for loud, speech, words in ((1, said, "We can use"), (.02, said, ""), (1, np.ones(100, bool), "")):
+            e = self.engine(""); e.language.return_value = "en"; e.silent = Mock(return_value=False)
+            e._voices = Mock(speech=Mock(return_value=speech)); e._here = Mock(return_value=("", "en"))
+            e.big.transcribe = Mock(side_effect=lambda w, *a: "We can use" if len(w) < 4 * RATE else "REDACTED")
+            self.assertEqual(e.transcribe(wav * loud)[0], words)
+
     def test_the_languages_of_earlier_dictations_are_expected(self):
         marathi, english, hindi = "मला असं वाटतं की आपण ते करून बघू", "Let us meet tomorrow at the office", "अगर तुम भी चाहते हो तो ये बताओ"
         for texts, expected in (([english, marathi], ("en", True)), (["ok", marathi], ("mr", True)), ([hindi], ("hi", False)), ([], (None, False))):
