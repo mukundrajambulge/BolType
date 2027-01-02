@@ -3313,6 +3313,7 @@
     updateMicMeter(mic.testing ? currentLevel : 0);
 
     toggleSwitchBtn($('swLiveWords'), s.live);
+    toggleSwitchBtn($('swWake'), s.wake);
     toggleSwitchBtn($('swPressEnter'), s.say_enter);
     toggleSwitchBtn($('swQuietApps'), s.quiet);
 
@@ -3448,6 +3449,7 @@
   $('setModeSelect').addEventListener('change', (e) => act('mode', { id: e.target.value }));
   $('micSelect').addEventListener('change', (e) => act('set', { name: 'mic', value: e.target.value }));
   $('btnTestMic').addEventListener('click', () => act('micTest'));
+  $('swWake').addEventListener('click', () => act('set', { name: 'wake', value: !state.settings.wake }));
   $('swLiveWords').addEventListener('click', () => act('set', { name: 'live', value: !state.settings.live }));
   $('swPressEnter').addEventListener('click', () => act('set', { name: 'say_enter', value: !state.settings.say_enter }));
   $('swQuietApps').addEventListener('click', () => act('set', { name: 'quiet', value: !state.settings.quiet }));

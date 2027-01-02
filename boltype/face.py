@@ -51,7 +51,7 @@ BOOL_SETTINGS = (
     "live", "say_enter", "quiet", "only_here", "show_pill", "sounds", "keep_history",
     "clean", "meeting_pc", "telegram", "drive", "drive_all", "learn_voice",
     "learn", "screen_names", "roman", "grammar", "marks", "guess_names",
-    "paragraphs", "fit", "code",
+    "paragraphs", "fit", "code", "wake",
 )
 SIMPLE_SETTINGS = (
     *BOOL_SETTINGS, "idle_minutes", "auto_meeting", "summary_language",
@@ -491,6 +491,9 @@ class Face(QWidget):
             self.c.handle("discard")
             self.c.keys.set_key(win.key_code(value))
             self._mark("key", "fixedKeys", "settings", "lists")
+        elif name == "wake":
+            self.c.listen_for_name()
+            self._mark("settings")
         elif name == "command_key":
             self.c.handle("command_off")
             self.c.keys.set_command(win.key_code(value))

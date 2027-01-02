@@ -36,12 +36,13 @@ from .place import WAIT, nowhere, place
 from .live import Live
 from .remote import Grammar, Upload, guess_names
 from .recorder import Microphones, NO_MIC, Recorder
+from .wake import Wake, called
 from .window import (DEFAULT_THEME, GLYPHS, SPACE_4, SPACE_12, SPACE_16,
                      WAVE_TONES, Home, Window, capsule_radius, draw_glyph, font, look, tone)
 
 FOLDER = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "BolType")
 MODES = {"auto": "Auto (Hindi, Marathi, English and mixed)", "hi": "Hindi + English", "mr": "Marathi + English", "en": "English (still notices Marathi and Hindi)"}
-DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "command_key": "Right Alt", "roman": False, "marks": True, "show_pill": True, "sounds": False, "idle_minutes": 5,
+DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "command_key": "Right Alt", "wake": False, "roman": False, "marks": True, "show_pill": True, "sounds": False, "idle_minutes": 5,
             "keep_history": True, "dictionary": [], "corrections": [], "welcomed": False, "theme": DEFAULT_THEME, "startup_set": False, "pill_at": None, "clean": True, "fit": True, "leave_out": [],
             "styles": {}, "shortcuts": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "guess_names": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": True, "live": True, "summary_language": "English", "notes_kind": "meeting", "paragraphs": True, "guided": False, "quiet": True, "screen_names": True, "code": True,
             "rewrites": [["Polish", "Improve the wording: clear, correct and natural. Keep the meaning and the language."], ["Shorter", "Make this shorter. Keep every fact."],
@@ -285,7 +286,7 @@ class Controller(QObject):
     meeting_changed, answered = Signal(), Signal(object, str)
     meetings_answered, meeting_rewritten = Signal(str, str, list), Signal(object, object, object)
     fixed, lesson, said, drive_changed = Signal(str, str, bool), Signal(), Signal(str), Signal(str)
-    unplaced, placed, told = Signal(str), Signal(), Signal(str)
+    unplaced, placed, told, named = Signal(str), Signal(), Signal(str), Signal(object, int, int)
     sent, called, signed_in, newer = Signal(str, str), Signal(str), Signal(), Signal()
     retried, name_undone = Signal(str, str, str), Signal(list)
     again_done, history_changed = Signal(object, str, str, str, bool), Signal()
@@ -344,6 +345,8 @@ class Controller(QObject):
         self.missing_mic = None
         self.inputs, self.test_mic = Microphones(sd, log), None
         self.opener = ThreadPoolExecutor(1, "microphone")
+        self.wake = self.given = None
+        self.named.connect(self._by_name)
         self.mic_ready.connect(self._mic_ready)
         self.mic_closed.connect(self._mic_closed)
         self.meeting_starting = False
@@ -495,7 +498,8 @@ class Controller(QObject):
         self.worker.submit(self.engine.unload_if_idle, self.store["idle_minutes"])
         if not self.session and (not self.hands.apps or time.monotonic() - self.hands.looked > 3600):
             self.hand.submit(self.hands.refresh)
-        if self.ear and not self.session:
+        self.listen_for_name()
+        if self.ear and not self.session and not self.store["wake"]:
             self.ear.rest_if_idle(self.store["idle_minutes"])
         if not self.store["idle_minutes"]:
             self.engine.keep_awake(self.store["grammar"] or self._guessing_names())
@@ -737,6 +741,31 @@ class Controller(QObject):
         self.keys.reset()
         self.keys.click()
 
+    def listen_for_name(self):
+        """Starts listening for "Hey Lekhani" if that is switched on; the thread pauses by itself otherwise."""
+        if not self.store["wake"] or not self.ear:
+            return
+        if not self.ear.ready:
+            self.ear.wake()
+        if not self.wake:
+            self.wake = Wake(self.inputs, self.ear, self._may_listen, lambda: self.store["mic"], self.level.emit, self.named.emit, log)
+            self.wake.start()
+
+    def _may_listen(self):
+        return bool(self.store["wake"] and self.ear and self.ear.ready and not self.session and self.phase in ("idle", "note") and self.clipboard is None and not self.call
+                    and not self.test_mic and not self.meeting_starting and not (self.meeting and self.meeting.state != "done"))
+
+    def _by_name(self, r, samples, more):
+        if self.session or self.phase == "working" or self.clipboard is not None or not self.store["wake"]:
+            return self.opener.submit(self.inputs.close, r)
+        self.hand.submit(self.hands.refresh)
+        self.keys.reset()
+        self.commanding, self.given = True, r
+        self.begin()
+        if self.session:
+            self.session.update(woken=samples, spoke=bool(more), sure=more == 2)
+            self.keys.click()  # so that Esc or the key can stop it
+
     def _command_key(self, what):
         """Held: listens until the key is let go. Tapped: listens until the command is over."""
         s = self.session if self.session and self.session.get("command") else None
@@ -765,7 +794,19 @@ class Controller(QObject):
         try:
             d = self.store.data
             heard = tidy(join(s["texts"]), d["corrections"], d["dictionary"], marks=False, clean=False).strip()
+            if s.get("woken"):
+                rest = called(heard)
+                heard = heard if rest is None else rest
+                if not re.search(r"\w", heard):  # only its name: now the command
+                    self.finished.emit(None, "", "entered")
+                    return self.action.emit("command")
             actions = understand(heard, self.hands.refresh()) if heard else []
+            if not actions and s.get("woken"):  # its name was written in some other way
+                words = heard.split()
+                actions = next((a for n in range(1, 5) if (a := understand(" ".join(words[n:]), self.hands.apps)) and a[0].kind != "unknown"), [])
+                if not actions and len(words) <= 4:  # the name alone, heard as something else
+                    self.finished.emit(None, "", "entered")
+                    return self.action.emit("command")
             if not actions:
                 return self.finished.emit(None, "", f"“{heard[:60]}” isn't a command I know" if heard else "")
             self.finished.emit(None, "", actions[0].say)
@@ -781,8 +822,18 @@ class Controller(QObject):
                 self.finish()
                 return True
             return
-        now, quiet = time.monotonic(), quiet_since(r.peek()) if r else None
-        if quiet is not None:
+        now, woken = time.monotonic(), s.get("woken")
+        sound = r.peek()[woken or 0:] if r else ()
+        quiet = quiet_since(sound)
+        if woken and quiet is None and s["spoke"]:
+            quiet = len(sound) / RATE
+        if woken and not s["sure"] and quiet is not None and len(sound) / RATE - quiet < 0.8:
+            quiet -= 1.5  # perhaps only the end of "Hey Lekhani": leave time for a pause before the command
+        if woken and not s["spoke"] and quiet is None and now - s["mic_started"] > 6:
+            self.keys.reset()
+            self.handle("discard")
+            return True
+        if quiet is not None and not (woken and s["spoke"]):
             s["spoke"] = True
         if s.get("spoke") and (quiet or 0) >= COMMAND_QUIET or now - s["mic_started"] > (COMMAND_LONGEST if s.get("spoke") else 7):
             self.keys.reset()
@@ -844,7 +895,12 @@ class Controller(QObject):
 
     def _open_dictation(self, s, chosen):
         if s["cancelled"]:
+            if s.get("given"):
+                self.inputs.close(s["given"])
             return
+        if s.get("given"):  # the one that heard "Hey Lekhani" goes on
+            s["recorder"] = s["given"]
+            return self.mic_ready.emit(s, "")
         if self.test_mic:
             self.inputs.close(self.test_mic)
             self.test_mic = None
@@ -918,7 +974,9 @@ class Controller(QObject):
         self.levels = [0.0] * 14
         s = self.session = {"recorder": None, "mode": self.store["mode"], "language": None, "texts": [], "chunks": [], "used_modes": [],
                             "cancelled": False, "started": time.time(), "mic_started": time.monotonic(), "edit": editing, "chosen_mic": self.store["mic"]}
+        given, self.given = self.given, None
         if command:
+            s["given"] = given
             s["command"], s["mic_notice"] = True, ("Say a command", time.monotonic() + 3)
         self.opener.submit(self._open_dictation, s, s["chosen_mic"])
         self.set("recording")
