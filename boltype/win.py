@@ -740,14 +740,34 @@ def copy_selection():
     return False
 
 
+last_click = (0.0, 0, 0)  # when and where, as clicked() saw it
+
+
+def has_caret():
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    return bool(user32.GetGUIThreadInfo(user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), None), ctypes.byref(info)) and info.hwndCaret)
+
+
+def like_a_browser(window):
+    return _class(window) in ("Chrome_WidgetWin_1", "MozillaWindowClass")
+
+
+def buttons_down():
+    return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (1, 2, 4))
+
+
 def clicked(but=None):
     """Was a mouse button pressed since the last call? Not on Lekhani's own pill or window: that leaves the caret alone."""
     if not any([user32.GetAsyncKeyState(vk) & 0x8001 for vk in (1, 2, 4) if vk != but]):
         return False
+    global last_click
     at, pid = w.POINT(), w.DWORD()
     user32.GetCursorPos(ctypes.byref(at))
     user32.GetWindowThreadProcessId(user32.WindowFromPoint(at), ctypes.byref(pid))
-    return pid.value != os.getpid()
+    if pid.value == os.getpid():
+        return False
+    last_click = time.monotonic(), at.x, at.y
+    return True
 
 
 def held_modifiers():
@@ -958,7 +978,7 @@ def migrate_shortcut(shell_folder):
         raise FileExistsError("The Lekhani shortcut points to a different program")
 
 
-VERSION = "70"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "71"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]

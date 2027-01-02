@@ -31,6 +31,7 @@ from .own import replace_heard, split_at
 from .engine import Engine
 from .learn import Learner, fixes, judge
 from .ear import Ear
+from .place import WAIT, nowhere, place
 from .live import Live
 from .remote import Grammar, Upload, guess_names
 from .recorder import Microphones, NO_MIC, Recorder
@@ -45,7 +46,7 @@ DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "roman": False, "marks": True, 
             "rewrites": [["Polish", "Improve the wording: clear, correct and natural. Keep the meaning and the language."], ["Shorter", "Make this shorter. Keep every fact."],
                          ["To English", "Translate to natural English."], ["AI prompt", "Turn this into a clear prompt for an AI assistant: the goal, the details, and what the result should look like."]]}
 LONGEST = 600  # seconds, in case the key gets stuck
-MOVED = "You clicked elsewhere. The full text is copied: press Ctrl+V"
+MOVED = "Click where the text should go, or press Ctrl+V"
 FAILED = "Not written yet. Press Try again."
 
 
@@ -280,6 +281,7 @@ class Controller(QObject):
     meeting_changed, answered = Signal(), Signal(object, str)
     meetings_answered, meeting_rewritten = Signal(str, str, list), Signal(object, object, object)
     fixed, lesson, said, drive_changed = Signal(str, str, bool), Signal(), Signal(str), Signal(str)
+    unplaced, placed = Signal(str), Signal()
     sent, called, signed_in, newer = Signal(str, str), Signal(str), Signal(), Signal()
     retried, name_undone = Signal(str, str, str), Signal(list)
     again_done, history_changed = Signal(object, str, str, str, bool), Signal()
@@ -315,6 +317,8 @@ class Controller(QObject):
         self.fixed.connect(self._fixed)
         self.name_undone.connect(self._name_undone)
         self.said.connect(lambda text: self.show(text, 6))
+        self.unplaced.connect(self._ask_where)
+        self.placed.connect(self._was_placed)
         self.meeting_changed.connect(self._meeting_done)
         self.meeting_rewritten.connect(self._meeting_rewritten)
         self.sent.connect(self._sent)
@@ -1175,7 +1179,9 @@ class Controller(QObject):
                 problem = None if live.show(typed) else "moved"
             elif text and not problem:
                 options = {"window": window} if fitted else {}
-                if not win.type_text(typed, program, **options):
+                if getattr(self, "context", None) and "mic_started" in s and program not in win.TERMINALS and nowhere(self.context.field, window, s["mic_started"]):
+                    problem = "nowhere"
+                elif not win.type_text(typed, program, **options):
                     problem = "failed"
             if text and not problem and not (live and live.broken):
                 self.last_window, self.last_text = window, text
@@ -1203,6 +1209,8 @@ class Controller(QObject):
             if hasattr(self, "_save_sound"):
                 sound = "" if problem == "password" or not text and (enter or s.get("mic_problem")) else self._save_sound(s, audio, text)
                 self._push_sound(sound, bool(sound) and not text)
+            if problem and text:
+                self._unplaced = live, s.get("mic_started", time.monotonic())
             self.finished.emit(None, text, problem or "")
             if not retry and s.get("by") and hasattr(self, "engine"):
                 note_dictation(self, s, live, problem)
@@ -1587,8 +1595,7 @@ class Controller(QObject):
             elif problem == "moved":
                 if text:
                     self.store.remember(text, self.raw, sound=sound)
-                    QGuiApplication.clipboard().setText(text)
-                    self.show(MOVED, 8)
+                    self._place(text)
                 elif sound and failed:
                     self.store.remember(FAILED, sound=sound, failed=True)
                     self._kept_notice()
@@ -1611,14 +1618,48 @@ class Controller(QObject):
                 self.store.remember(text, self.raw, sound=sound)
                 self.raw = ""
                 if problem:
-                    QGuiApplication.clipboard().setText(text)
-                    why = {"admin": "That app runs as administrator", "nowhere": "No text field"}.get(problem, "Couldn't type here")
-                    self.show(f"{why}. Click where you want it, then Ctrl+V", 8)
+                    self._place(text)
                 elif mic_problem:
                     self.show(mic_problem, 6)
         finally:
             if sound:
                 self._pending_sounds.discard(sound)
+
+    def _place(self, text):
+        """It couldn't go where the dictation began: into the text field the user clicks, now or within half a minute."""
+        live, since = self.__dict__.pop("_unplaced", None) or (None, time.monotonic())
+        threading.Thread(target=self._place_now, args=(text, live.shown if live and live.started else "", since), daemon=True, name="place").start()
+
+    def _place_now(self, text, shown, since):
+        def typed():
+            was, self.keys.typed_since = self.keys.typed_since, False
+            return was
+
+        def write(got, window, program):
+            words, fitted = _typing(text, False, got["edges"], self.store.data)
+            if not win.type_text(words, program, window=window):
+                return False
+            self.last_window, self.last_text, self.keys.typed_since = window, text, False
+            return True
+        try:
+            began = time.monotonic()
+            how = place(shown, since, self.context.field, typed, lambda: bool(self.session), write, lambda: self.unplaced.emit(text))
+            diary(f"text placed by a click: {how} after {time.monotonic() - began:.1f} s")
+            if how == "written":
+                self.placed.emit()
+            elif how == "failed":
+                self.unplaced.emit(text)
+        except Exception as e:
+            log(e)
+            self.unplaced.emit(text)
+
+    def _ask_where(self, text):
+        QGuiApplication.clipboard().setText(text)
+        self.show(MOVED, WAIT)
+
+    def _was_placed(self):
+        if self.phase == "note" and self.note == MOVED:
+            self.set("idle")
 
     def _deliver_again(self, job, text, raw, problem, all_server):
         self._again_busy = False

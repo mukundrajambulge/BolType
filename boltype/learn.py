@@ -7,6 +7,7 @@ import re
 import threading
 import time
 
+from . import win
 from .core import _distance, name_form, sound_key
 from .loopback import GUID, _call, _release, ole32
 
@@ -192,6 +193,44 @@ class Reader:
             return True
         except (OSError, ValueError):
             return False
+        finally:
+            if name:
+                oleaut32.SysFreeString(name)
+            for x in (found, whole, pattern, box):
+                _release(x)
+
+    def field(self, pid, shown=""):
+        """Is the focus in a box of that program that takes text? -> None or {"rect": where it is, "same": it is the remembered box,
+        "has": `shown` is still written in it}. Never a password box."""
+        box, pattern, whole, found, name = P(), P(), P(), P(), None
+        secret, fixed, same, kind, owner, rect = w.BOOL(), w.BOOL(True), w.BOOL(), ctypes.c_int(), ctypes.c_int(), w.RECT()
+        try:
+            _call(self.ui, 8, [P], ctypes.byref(box))
+            _call(box, 35, [P], ctypes.byref(secret))
+            _call(box, 20, [P], ctypes.byref(owner))
+            _call(box, 21, [P], ctypes.byref(kind))
+            if secret.value or owner.value != pid:
+                return None
+            _call(box, 14, [ctypes.c_int, P, P], 10002, ctypes.byref(GUID("a94cd8b1-0844-4cd6-9d2d-640537ab39e9")), ctypes.byref(pattern))
+            if pattern:
+                _call(pattern, 5, [P], ctypes.byref(fixed))
+                _release(pattern); pattern = P()
+                takes = not fixed.value and kind.value in (50004, 50025, 50026, 50030)  # edit box, custom, group, document
+            else:
+                takes = kind.value == 50004
+            _call(box, 14, [ctypes.c_int, P, P], 10014, ctypes.byref(GUID("32eba289-3583-42c9-9c59-3b6d9a1e9b6a")), ctypes.byref(pattern))
+            if not takes and not (pattern and kind.value == 50030 and win.has_caret()):  # Word and its like
+                return None
+            _call(box, 43, [P], ctypes.byref(rect))
+            if getattr(self, "kept", None):
+                _call(self.ui, 3, [P, P, P], box, self.kept, ctypes.byref(same))
+            if same.value and shown and pattern:
+                _call(pattern, 7, [P], ctypes.byref(whole))
+                name = P(alloc(shown.strip()[-40:]))
+                _call(whole, 8, [P, w.BOOL, w.BOOL, P], name, True, False, ctypes.byref(found))
+            return {"rect": (rect.left, rect.top, rect.right, rect.bottom), "same": bool(same.value), "has": bool(found)}
+        except (OSError, ValueError):
+            return None
         finally:
             if name:
                 oleaut32.SysFreeString(name)

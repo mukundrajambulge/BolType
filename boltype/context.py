@@ -172,6 +172,15 @@ class Context:
             done.set()  # too late: it must not move the caret any more
         return bool(box)
 
+    def field(self, shown="", select=False, timeout=1.0):
+        """The text box that has the focus now, whichever window it is in; see learn.Reader.field. With `select` the `shown` words in it
+        are selected, so that typing replaces them. -> None, or that answer with "edges" (the text around the caret) and "selected"."""
+        done, box = threading.Event(), []
+        self._jobs.put(("field", shown, select, done, box))
+        if not done.wait(timeout):
+            done.set()
+        return box[0] if box else None
+
     def nonword(self, text):
         done, box = threading.Event(), []
         self._jobs.put(("nonword", text, done, box))
@@ -207,6 +216,24 @@ class Context:
                 finally:
                     if job[0] == "back":
                         job[4].set()
+                continue
+            if job[0] == "field":
+                _, shown, select, done, box = job
+                try:
+                    if reader is None:
+                        from .learn import Reader
+                        reader = Reader()
+                    pid = self.front()[1]
+                    got = None if done.is_set() else reader.field(pid, shown)
+                    if got:
+                        got["selected"] = bool(select and got["has"] and not done.is_set() and reader.back(pid, shown, True))
+                        edges = reader.around(pid, self.log)
+                        got["edges"] = edges and (*edges, [])
+                        box.append(got)
+                except Exception as e:
+                    self.log(e)
+                finally:
+                    done.set()
                 continue
             if job[0] == "around":
                 _, ticket, window, done, box, same = job
