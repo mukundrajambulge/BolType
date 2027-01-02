@@ -1381,60 +1381,13 @@ button.is-busy {
   min-width: 0;
 }
 
-.voice-half {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-1);
-}
-
-.voice-label-row {
-  display: flex;
-  align-items: center;
-  gap: var(--s-1);
-}
-
-.voice-heading {
-  font-size: var(--t-sm);
-  font-weight: 600;
-  color: var(--quiet);
-}
-
-.voice-heading.is-you {
-  color: var(--green-text);
-}
-
-.voice-name-btn {
-  background: transparent;
-  border: 0;
-  padding: 0;
-  font-size: var(--t-sm);
-  font-weight: 600;
-  color: var(--green-text);
-  cursor: pointer;
-  border-bottom: 1px solid var(--green-text);
-}
-
-.voice-lines {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-2);
-  max-height: 280px;
+.live-lines {
+  max-height: 480px;
   overflow-y: auto;
 }
 
-.voice-line-item {
-  margin: 0;
-  font-size: var(--t-body);
-  font-weight: 400;
-  line-height: 1.5;
-  color: var(--text);
-  word-break: break-word;
-}
-
-.voice-line-at {
-  font-size: var(--t-sm);
-  color: var(--quiet);
-  margin-right: var(--s-1);
+.who-row {
+  margin-bottom: var(--s-2);
 }
 
 .live-notes-aside {

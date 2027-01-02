@@ -978,6 +978,9 @@ class Controller(QObject):
         if command:
             s["given"] = given
             s["command"], s["mic_notice"] = True, ("Say a command", time.monotonic() + 3)
+            if self.meeting and self.meeting.state == "listening":  # spoken to the PC, not to the meeting
+                s["not_notes"] = [time.time(), None]
+                self.meeting.commands.append(s["not_notes"])
         self.opener.submit(self._open_dictation, s, s["chosen_mic"])
         self.set("recording")
         self._sound("begin")
@@ -994,7 +997,8 @@ class Controller(QObject):
         except Exception as e:
             log(e)
         self.worker.submit(self.engine.prepare, self.store["mode"], not command and (bool(editing) or self.store["grammar"] or self._guessing_names()))  # so that it is ready when the sound comes
-        if self.store["live"] and not editing and not command and not self.meeting_starting and not (self.meeting and self.meeting.state == "listening"):
+        notes = self.meeting_starting or self.meeting and self.meeting.state == "listening"  # then only the separate small listener may show words
+        if self.store["live"] and not editing and not command and (not notes or self.ear and self.ear.usable):
             try:
                 self._start_live(s)
             except Exception as e:
@@ -1179,6 +1183,8 @@ class Controller(QObject):
         s = self.session
         if not s or s.get("ending"):
             return
+        if s.get("not_notes"):
+            s["not_notes"][1] = time.time() + 0.2
         s["ending"], s["seconds"], s["stopped"] = True, time.time() - s["started"], time.monotonic()
         if s.get("live"):
             s["live"].stop.set()
@@ -1454,6 +1460,11 @@ class Controller(QObject):
             self._meetings = meeting.load(self.meetings_folder)
         return self._meetings
 
+    def _notes_wait(self):
+        """The notes stand still for short dictations and commands, and while words are being written; during a long dictation they go on."""
+        s = self.session
+        return self.phase == "working" or bool(s) and (bool(s.get("command")) or time.time() - s["started"] < 12 or self.worker._work_queue.qsize() > 0)
+
     def _dictating(self):
         return bool(self.session) or self.phase == "working"
 
@@ -1486,6 +1497,7 @@ class Controller(QObject):
         try:
             m = meeting.Meeting(self.meetings_folder, self.engine, self.store, microphone, self.store["meeting_pc"], self._dictating, self.meeting_changed.emit,
                                 close_mic=self.inputs.close)
+            m.give_way, m.commands = self._notes_wait, []
             m.me = self.my_voice.centre if self.store["learn_voice"] else None
         except Exception as e:
             log(e)
@@ -1539,6 +1551,9 @@ class Controller(QObject):
             if c["notes"] and c["notes"] is self.meeting and self.meeting.state == "listening":
                 self.stop_meeting(c["last"] + 2)
                 self.show("The call is over. Writing the summary…", 6)
+
+    def taking_notes(self):
+        return bool(self.meeting and self.meeting.state == "listening")
 
     def toggle_meeting(self):
         """Ctrl+Alt+N, in any app."""
@@ -1997,6 +2012,7 @@ class Pill(QWidget):
         self.anim = QTimer(self, interval=16, timerType=Qt.PreciseTimer, timeout=self._step)
         c.changed.connect(self.refresh)
         c.meeting_changed.connect(self.update)
+        self.notes = NoteButton(self)
         win.never_take_focus(int(self.winId()))
         self.refresh()
 
@@ -2129,6 +2145,7 @@ class Pill(QWidget):
 
     def hideEvent(self, event):
         self.anim.stop()
+        self.notes.hide()
         super().hideEvent(event)
 
     @staticmethod
@@ -2289,11 +2306,13 @@ class Pill(QWidget):
 
     def enterEvent(self, _):
         self.hover = True
+        self.notes.offer()
         self.setToolTip(f"Click to dictate, or hold {self.c.store['key']}. Drag to move." if self.c.phase == "idle" else "")
         self.refresh()
 
     def leaveEvent(self, _):
         self.hover = False
+        self.notes.later()
         self.refresh()
 
     def mousePressEvent(self, e):
@@ -2309,6 +2328,7 @@ class Pill(QWidget):
             by = e.globalPosition().toPoint() - start
             if self.moving or by.manhattanLength() > 6:  # a shaky click is still a click
                 self.moving = [middle.x() + by.x(), middle.y() + by.y()]
+                self.notes.hide()
                 self.refresh()
 
     def mouseReleaseEvent(self, e):
@@ -2334,6 +2354,128 @@ class Pill(QWidget):
         cancel, _ = self.control_rects()
         offset = point - cancel.center()
         return offset.x() ** 2 + offset.y() ** 2 <= (cancel.width() / 2) ** 2
+
+
+class NoteButton(QWidget):
+    """Two buttons that appear beside the pill while the mouse is on it: dictate, and start or stop the meeting notes."""
+
+    def __init__(self, pill):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
+        self.pill, self.c, self.hover, self.over, self.pressed = pill, pill.c, False, "", ""
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMouseTracking(True)
+        self.font_ = font(10, QFont.DemiBold)
+        self.gone = QTimer(self, interval=450, singleShot=True, timeout=self._leave)
+        self.clock = QTimer(self, interval=1000, timeout=self.refresh)
+        self.c.meeting_changed.connect(self.refresh)
+        self.c.changed.connect(self._busy)
+        win.never_take_focus(int(self.winId()))
+
+    def label(self):
+        if self.c.taking_notes():
+            return f"Stop notes  {meeting.clock(int(time.time() - self.c.meeting.began))}"
+        return "Starting…" if self.c.meeting_starting else "Start note taker"
+
+    def boxes(self):
+        whole = QRectF(self.rect()).adjusted(4.5, 4.5, -4.5, -4.5)
+        speak = QRectF(whole.left(), whole.top(), whole.height(), whole.height())
+        return {"speak": speak, "notes": whole.adjusted(speak.width() + 7, 0, 0, 0)}
+
+    def _at(self, point):
+        return next((name for name, box in self.boxes().items() if box.contains(point)), "")
+
+    def offer(self):
+        self.gone.stop()
+        if self.c.phase == "idle" and not self.pill.moving:
+            self.refresh(True)
+            self.show()
+            self.clock.start()
+
+    def later(self):
+        self.gone.start()
+
+    def _leave(self):
+        if not self.hover and not self.pill.hover:
+            self.hide()
+
+    def _busy(self):
+        if self.c.phase != "idle":
+            self.hide()
+
+    def refresh(self, place=False):
+        if not place and not self.isVisible():
+            return
+        text = self.label()
+        self.setAccessibleName(text)
+        width, height = QFontMetrics(self.font_).horizontalAdvance(text) + 92, 40
+        pill = self.pill.geometry()
+        area = (self.pill.screen() or QGuiApplication.primaryScreen()).availableGeometry()
+        x = max(area.left(), min(area.right() + 1 - width, pill.center().x() - width // 2))
+        y = pill.top() - height + 4
+        if y < area.top():
+            y = pill.bottom() - 3
+        self.setGeometry(x, y, width, height)
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), tone("pill_hit"))  # no gap on the way from the pill to the button
+        for name, box in self.boxes().items():
+            radius = capsule_radius(box.height()) - .5
+            p.setPen(QPen(tone("line"), 1))
+            p.setBrush(tone("down" if self.pressed == name else "hover" if self.over == name else "field"))
+            p.drawRoundedRect(box, radius, radius)
+        draw_glyph(p, self.boxes()["speak"], GLYPHS["mic"], size=15)
+        spot = QRectF(box.left() + 11, box.center().y() - 5, 10, 10)
+        p.setPen(Qt.NoPen); p.setBrush(tone("fill"))
+        if self.c.taking_notes():
+            p.drawRoundedRect(spot, 2, 2)
+        else:
+            p.drawEllipse(spot)
+        p.setPen(tone("ink")); p.setFont(self.font_)
+        p.drawText(box.adjusted(29, 0, -8, 0), Qt.AlignVCenter | Qt.AlignLeft, self.label())
+
+    def enterEvent(self, _):
+        self.hover = True
+        self.gone.stop()
+        self.update()
+
+    def leaveEvent(self, _):
+        self.hover, self.over, self.pressed = False, "", ""
+        self.gone.start()
+        self.update()
+
+    def hideEvent(self, event):
+        self.hover, self.over, self.pressed = False, "", ""
+        self.clock.stop()
+        super().hideEvent(event)
+
+    def mouseMoveEvent(self, e):
+        over = self._at(e.position())
+        if over != self.over:
+            self.over = over
+            self.setToolTip(f"Dictate, or hold {self.c.store['key']}" if over == "speak" else "")
+            self.update()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.pressed = self._at(e.position())
+            self.update()
+
+    def mouseReleaseEvent(self, e):
+        pressed, self.pressed = self.pressed, ""
+        self.update()
+        if e.button() != Qt.LeftButton or not pressed or pressed != self._at(e.position()):
+            return
+        if pressed == "speak":
+            self.hide()
+            self.c.keys.click()
+        elif not self.c.meeting_starting:
+            self.hide()
+            self.c.toggle_meeting()
 
 
 LOGO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.ico")

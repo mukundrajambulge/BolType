@@ -995,6 +995,7 @@ class MicrophoneTests(unittest.TestCase):
 
         m = Meeting.__new__(Meeting)
         m.recorder, m.mic, m.closed = self.r, Track(), False
+        m.data = {}
         m.began, m.reopened = time.time() - 7, 0
         m.changed = lambda: None
         m.close_mic = self.inputs.close

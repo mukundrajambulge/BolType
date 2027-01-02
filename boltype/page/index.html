@@ -318,23 +318,10 @@
               <button id="btnCancelMissChoices" class="btn btn-quiet" type="button">Close</button>
             </div>
 
-            <div id="liveRenameAnchor"></div>
-
             <div class="live-grid">
               <div class="live-voices">
-                <div id="voiceYou" class="voice-half">
-                  <div class="voice-label-row">
-                    <span class="voice-heading is-you">You</span>
-                  </div>
-                  <div id="voiceYouLines" class="voice-lines"></div>
-                </div>
-
-                <div id="voiceOther" class="voice-half">
-                  <div class="voice-label-row">
-                    <div id="liveSpeakerButtons" class="btn-row"></div>
-                  </div>
-                  <div id="voiceOtherLines" class="voice-lines"></div>
-                </div>
+                <div id="liveWho" class="btn-row" hidden></div>
+                <div id="liveLines" class="transcript-list live-lines"></div>
               </div>
 
               <aside id="liveNotesWrap" class="live-notes-aside" aria-label="My notes">
@@ -375,11 +362,6 @@
               <button id="btnSaveMeetingFolder" class="btn btn-main" type="button">Save</button>
               <button id="btnClearMeetingFolder" class="btn btn-normal" type="button">No folder</button>
               <button id="btnCloseMeetingFolder" class="btn btn-quiet" type="button">Close</button>
-            </div>
-
-            <div id="finSpeakersRow" class="inline-bar" hidden>
-              <span class="bar-hint">Who spoke:</span>
-              <div id="finSpeakersList" class="btn-row"></div>
             </div>
 
             <div id="speakerRenameBar" class="surface-card inline-bar" hidden>
@@ -449,6 +431,7 @@
                 <div class="btn-row mtab-tx-actions">
                   <button id="btnCopyTranscript" class="btn btn-normal" type="button">Copy transcript</button>
                 </div>
+                <div id="finWho" class="btn-row who-row" hidden></div>
                 <div id="finTranscriptLines" class="transcript-list"></div>
               </div>
             </div>

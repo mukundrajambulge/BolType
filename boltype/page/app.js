@@ -151,6 +151,7 @@
   let meetingSearchQuery = '';
   let meetingSearchTimer = null;
   let meetingOptionsOpen = false;
+  let shownVoice = { id: null, who: '', drawn: null }; // whose words the transcript shows; '' is everybody
   let meetingRenameTarget = null; // { id, old }
   let meetingFolderBarOpen = false;
   let meetingAgainOpen = false;
@@ -1855,6 +1856,68 @@
     });
   }
 
+  // The row above a transcript: everybody, or one person only. Returns whether the choice differs from what was drawn last.
+  function renderWho(row, m, canRename) {
+    const speakers = Array.isArray(m.speakers) ? m.speakers : [];
+    if (shownVoice.id !== m.id || (shownVoice.who && !speakers.includes(shownVoice.who))) shownVoice = { id: m.id, who: '', drawn: null };
+    row.hidden = speakers.length < 2 && !speakers.some((s) => s !== 'You');
+    const key = JSON.stringify([m.id, speakers, shownVoice.who]);
+    const changed = shownVoice.drawn !== shownVoice.who;
+    shownVoice.drawn = shownVoice.who;
+    if (row.dataset.key === key) return changed; // keeps the keyboard focus while new lines arrive
+    const focused = row.contains(document.activeElement) ? document.activeElement.dataset.who : undefined;
+    row.dataset.key = key;
+    clearEl(row);
+    const group = el('div', 'segmented');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Whose words to show');
+    ['', ...speakers].forEach((who) => {
+      const b = el('button', 'seg-btn', who || 'All');
+      b.type = 'button';
+      b.dataset.who = who;
+      b.setAttribute('aria-pressed', String(shownVoice.who === who));
+      b.addEventListener('click', () => {
+        shownVoice.who = who;
+        if (state.meeting && state.meeting.id === m.id) renderMeetings();
+      });
+      group.appendChild(b);
+      if (focused === who) setTimeout(() => b.focus(), 0);
+    });
+    row.appendChild(group);
+    if (shownVoice.who && canRename) {
+      const b = el('button', 'btn btn-quiet', 'Rename ' + shownVoice.who);
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        row.after($('speakerRenameBar'));
+        openSpeakerRename(m.id, shownVoice.who);
+      });
+      row.appendChild(b);
+    }
+    return changed;
+  }
+
+  function drawTranscript(box, lines) {
+    clearEl(box);
+    const shown = shownVoice.who ? lines.filter((ln) => ln.who === shownVoice.who) : lines;
+    if (!shown.length) {
+      box.appendChild(el('p', 'hint-text', 'No transcript lines yet.'));
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    shown.forEach((ln) => {
+      const who = String(ln.who || '');
+      const isYou = who.toLowerCase() === 'you' || who.toLowerCase() === 'me';
+      const row = el('div', 'transcript-row');
+      const meta = el('div', 'transcript-meta');
+      meta.appendChild(el('span', 'transcript-who' + (isYou ? ' is-you' : ''), who));
+      if (ln.at) meta.appendChild(el('span', 'transcript-at tabular-nums', ln.at));
+      row.appendChild(meta);
+      row.appendChild(el('span', 'transcript-text', ln.text || ''));
+      frag.appendChild(row);
+    });
+    box.appendChild(frag);
+  }
+
   function openSpeakerRename(meetingId, oldName) {
     meetingRenameTarget = { id: meetingId, old: oldName };
     $('speakerRenameLabel').textContent = 'Rename "' + oldName + '" to:';
@@ -1901,43 +1964,11 @@
     $('btnLiveBack').disabled = false;
 
     const lines = Array.isArray(m.lines) ? m.lines : [];
-    const youBox = $('voiceYouLines');
-    const otherBox = $('voiceOtherLines');
-    const youAtEnd = youBox.scrollTop >= youBox.scrollHeight - youBox.clientHeight - 16;
-    const otherAtEnd = otherBox.scrollTop >= otherBox.scrollHeight - otherBox.clientHeight - 16;
-    clearEl(youBox);
-    clearEl(otherBox);
-
-    lines.forEach((ln) => {
-      const who = String(ln.who || '');
-      const isYou = who.toLowerCase() === 'you' || who.toLowerCase() === 'me';
-      const p = el('p', 'voice-line-item');
-      if (ln.at) p.appendChild(el('span', 'voice-line-at tabular-nums', ln.at));
-      if (!isYou && who) p.appendChild(el('span', 'transcript-who', who + ': '));
-      p.appendChild(document.createTextNode(ln.text || ''));
-      (isYou ? youBox : otherBox).appendChild(p);
-    });
-    if (youAtEnd) youBox.scrollTop = youBox.scrollHeight;
-    if (otherAtEnd) otherBox.scrollTop = otherBox.scrollHeight;
-
-    const spWrap = $('liveSpeakerButtons');
-    clearEl(spWrap);
-    const speakers = Array.isArray(m.speakers) ? m.speakers : [];
-    const otherSpeakers = speakers.filter((s) => s.toLowerCase() !== 'you' && s.toLowerCase() !== 'me');
-    if (!otherSpeakers.length) {
-      spWrap.appendChild(el('span', 'voice-heading', 'Others'));
-    } else {
-      otherSpeakers.forEach((sp) => {
-        const b = el('button', 'voice-name-btn', sp);
-        b.type = 'button';
-        b.title = 'Click to rename speaker';
-        b.addEventListener('click', () => {
-          $('liveRenameAnchor').appendChild($('speakerRenameBar'));
-          openSpeakerRename(m.id, sp);
-        });
-        spWrap.appendChild(b);
-      });
-    }
+    const box = $('liveLines');
+    const shownChanged = renderWho($('liveWho'), m);
+    const atEnd = shownChanged || box.scrollTop >= box.scrollHeight - box.clientHeight - 16;
+    drawTranscript(box, lines);
+    if (atEnd) box.scrollTop = box.scrollHeight;
 
     if (document.activeElement !== liveMyNotes && !hasPendingAutosave('meeting:' + m.id)) {
       liveMyNotes.value = m.notes || '';
@@ -1972,9 +2003,7 @@
     if (Array.isArray(m.speakers) && m.speakers.length) metaParts.push(m.speakers.join(', '));
     $('finMeta').textContent = metaParts.join(' · ');
 
-    if ($('speakerRenameBar').parentElement !== meetingsFinished) {
-      meetingsFinished.insertBefore($('speakerRenameBar'), meetingsFinished.querySelector('.fin-bar'));
-    }
+    if (!meetingsFinished.contains($('speakerRenameBar'))) $('finWho').after($('speakerRenameBar'));
     $('speakerRenameBar').hidden = !meetingRenameTarget;
 
     $('meetingFolderBar').hidden = !meetingFolderBarOpen;
@@ -1993,18 +2022,6 @@
       });
     }
 
-    const speakers = Array.isArray(m.speakers) ? m.speakers : [];
-    $('finSpeakersRow').hidden = !speakers.length;
-    const spList = $('finSpeakersList');
-    clearEl(spList);
-    speakers.forEach((sp) => {
-      const b = el('button', 'btn btn-normal', sp);
-      b.type = 'button';
-      b.title = 'Click to rename ' + sp;
-      b.addEventListener('click', () => openSpeakerRename(m.id, sp));
-      spList.appendChild(b);
-    });
-
     document.querySelectorAll('.fin-tab').forEach((t) => {
       const isAct = t.dataset.mtab === activeMeetingTab;
       t.classList.toggle('active', isAct);
@@ -2022,26 +2039,9 @@
     }
 
     const tScroll = finTranscriptLines.scrollTop;
-    clearEl(finTranscriptLines);
-    const lines = Array.isArray(m.lines) ? m.lines : [];
-    if (!lines.length) {
-      finTranscriptLines.appendChild(el('p', 'hint-text', 'No transcript lines yet.'));
-    } else {
-      const frag = document.createDocumentFragment();
-      lines.forEach((ln) => {
-        const who = String(ln.who || '');
-        const isYou = who.toLowerCase() === 'you' || who.toLowerCase() === 'me';
-        const row = el('div', 'transcript-row');
-        const meta = el('div', 'transcript-meta');
-        meta.appendChild(el('span', 'transcript-who' + (isYou ? ' is-you' : ''), who));
-        if (ln.at) meta.appendChild(el('span', 'transcript-at tabular-nums', ln.at));
-        row.appendChild(meta);
-        row.appendChild(el('span', 'transcript-text', ln.text || ''));
-        frag.appendChild(row);
-      });
-      finTranscriptLines.appendChild(frag);
-    }
-    finTranscriptLines.scrollTop = tScroll;
+    const shownChanged = renderWho($('finWho'), m, true);
+    drawTranscript(finTranscriptLines, Array.isArray(m.lines) ? m.lines : []);
+    finTranscriptLines.scrollTop = shownChanged ? 0 : tScroll;
 
     $('meetingAgainBar').hidden = !meetingAgainOpen;
     if (meetingAgainOpen) {
@@ -2235,6 +2235,7 @@
     if (!meetingRenameTarget) return;
     const nextName = $('speakerRenameInput').value.trim();
     if (nextName && nextName !== meetingRenameTarget.old) {
+      if (shownVoice.who === meetingRenameTarget.old) shownVoice.who = nextName; // stay with the same person
       act('renameSpeaker', { id: meetingRenameTarget.id, old: meetingRenameTarget.old, new: nextName });
     }
     meetingRenameTarget = null;
