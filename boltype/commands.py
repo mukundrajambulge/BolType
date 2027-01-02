@@ -14,7 +14,7 @@ from urllib.parse import quote_plus
 import numpy as np
 
 from . import win
-from .core import _distance, _key_limit, sound_key
+from .core import _distance, _key_limit, maybe_names, name_form, sound_key
 
 Action = namedtuple("Action", "kind what say", defaults=("", ""))  # say: what the pill shows
 TOKEN = re.compile(r"[\w\u0900-\u097F\u200c\u200d]+(?:[.'’+&-]+[\w\u0900-\u097F\u200c\u200d]+)*")
@@ -248,6 +248,46 @@ def nearest(spoken, apps):
     if ranked and ranked[0][0] <= 0.25 and (len(ranked) < 2 or ranked[1][0] - ranked[0][0] >= 0.08):
         return ranked[0][1:]
     return None
+
+
+# In a dictation "cloud" may be the cloud or Claude. Without a model that reads the sentence, the words beside it decide.
+NAMED_BEFORE = set("open launch ask asked asking tell told telling use used using uses install installed uninstall via ओपन यूज युज".split())
+NAMED_AFTER = set("""app apps application code opus sonnet haiku token tokens chat ai subscription plugin ॲप ऐप ॲप्लिकेशन एप्लिकेशन कोड टोकन टोकन्स एआय एआई
+उघड उघडा उघडून खोल खोलो ओपन चालू install इन्स्टॉल""".split())
+ASKED_AFTER = {("ला", "सांग"), ("ला", "सांगा"), ("ला", "विचार"), ("ला", "विचारा"), ("ला", "सांगितलं"), ("को", "बोलो"), ("को", "बोल"), ("को", "पूछो"), ("को", "पूछ"), ("को", "बताओ"), ("se", "pucho"), ("से", "पूछो"), ("कडून", "करून")}
+NOT_NAMED = set("""storage server servers computing backup backups based service services provider providers platform platforms run hosting native
+स्टोरेज सर्व्हर सर्वर बॅकअप सर्व्हिस""".split())
+OFTEN_NAMED = frozenset("claude chatgpt gemini codex antigravity github notion figma canva youtube whatsapp telegram instagram blender chrome vercel docker".split())
+USES = {"use", "used", "using", "uses", "via"}
+ARTICLES = {"the", "my", "our", "your", "this", "that", "a"}
+LINKS = {"or", "and", "किंवा", "आणि", "या", "और", "वा"}
+
+
+def name_programs(text, apps, ignored=()):
+    """Writes the program's name where a word that sounds like it clearly means the program. -> (text, [(heard, name)])"""
+    names = list(dict.fromkeys([*(re.sub(r"\s+[\d.]+$", "", a) for a in apps), *(s[0] for s in SITES)]))
+    tokens = [(m.start(), m.end(), _norm(m[0])) for m in TOKEN.finditer(text)]
+    at, changes = {s: i for i, (s, _, _) in enumerate(tokens)}, []
+    for start, end, heard, name in maybe_names(names, text, lambda s, e, h, n: (name_form(h), name_form(n)) in ignored):
+        i = at.get(start)
+        if i is None or len(TOKEN.findall(name)) > 2 or heard.lower() in (name.lower() + "s", name.lower()):
+            continue
+        j = next((k for k in range(i, len(tokens)) if tokens[k][1] >= end), i)
+        word = lambda k: tokens[k][2] if 0 <= k < len(tokens) else ""
+        b = i - 1
+        while word(b) in ARTICLES:
+            b -= 1
+        if b < i - 1 and word(b) in USES:  # "use the cloud" isn't "use Claude"
+            b = -1
+        if word(j + 1) in NOT_NAMED or word(b) in ("google", "oracle", "aws", "azure"):
+            continue
+        pair = lambda k: word(k) in OFTEN_NAMED or word(k) + word(k + 1) in OFTEN_NAMED
+        beside = pair(j + 1) or word(j + 1) in LINKS and pair(j + 2) or word(b) in LINKS and (pair(b - 1) or pair(b - 2)) or word(b) in OFTEN_NAMED
+        if word(b) in NAMED_BEFORE or word(j + 1) in NAMED_AFTER or (word(j + 1), word(j + 2)) in ASKED_AFTER or beside and name.lower() in OFTEN_NAMED:
+            changes.append((start, end, heard, name))
+    for start, end, _, name in sorted(changes, reverse=True):
+        text = text[:start] + name + text[end:]
+    return text, [(heard, name) for _, _, heard, name in changes]
 
 
 def _address(tokens):

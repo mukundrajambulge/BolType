@@ -3339,6 +3339,18 @@
     toggleSwitchBtn($('swSounds'), s.sounds);
     toggleSwitchBtn($('swStartup'), s.startup);
 
+    const cmdSel = $('setCommandKey');
+    if (document.activeElement !== cmdSel) {
+      clearEl(cmdSel);
+      ['', ...(lists.commandKeys || [])].forEach((k) => {
+        const opt = document.createElement('option');
+        opt.value = k;
+        opt.textContent = k || 'Off';
+        cmdSel.appendChild(opt);
+      });
+      cmdSel.value = s.command_key || '';
+    }
+
     const keySel = $('setKeySelect');
     if (document.activeElement !== keySel) {
       clearEl(keySel);
@@ -3476,6 +3488,7 @@
   $('swShowPill').addEventListener('click', () => act('set', { name: 'show_pill', value: !state.settings.show_pill }));
   $('swSounds').addEventListener('click', () => act('set', { name: 'sounds', value: !state.settings.sounds }));
   $('swStartup').addEventListener('click', () => act('startup', { on: !state.settings.startup }));
+  $('setCommandKey').addEventListener('change', (e) => act('set', { name: 'command_key', value: e.target.value }));
   $('setKeySelect').addEventListener('change', (e) => act('set', { name: 'key', value: e.target.value }));
   $('btnRecordKey').addEventListener('click', () => {
     if (state.recordingKey) act('recordKeyStop');

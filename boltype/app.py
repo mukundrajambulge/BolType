@@ -22,12 +22,12 @@ from PySide6.QtWidgets import QApplication, QKeySequenceEdit, QMenu, QSystemTray
 
 from . import calls, meeting, webview, win
 from .again import KEEP_MOST, Kept
-from .commands import Hands, quiet_since, understand
+from .commands import Hands, name_programs, quiet_since, understand
 from .context import Context
 from .myvoice import MyVoice
 from .quiet import Quiet
 from .drive import Drive, Problem, day_page, notes_page, page
-from .core import enter_said, RATE, code_words, cut_long, cut_spoken, empty_reason, fit, for_chat, join, paragraphs, tidy, to_roman
+from .core import enter_said, name_form, RATE, code_words, cut_long, cut_spoken, empty_reason, fit, for_chat, join, paragraphs, tidy, to_roman
 from .own import replace_heard, split_at
 from .engine import Engine
 from .learn import Learner, fixes, judge
@@ -41,7 +41,7 @@ from .window import (DEFAULT_THEME, GLYPHS, SPACE_4, SPACE_12, SPACE_16,
 
 FOLDER = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "BolType")
 MODES = {"auto": "Auto (Hindi, Marathi, English and mixed)", "hi": "Hindi + English", "mr": "Marathi + English", "en": "English (still notices Marathi and Hindi)"}
-DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "roman": False, "marks": True, "show_pill": True, "sounds": False, "idle_minutes": 5,
+DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "command_key": "Right Alt", "roman": False, "marks": True, "show_pill": True, "sounds": False, "idle_minutes": 5,
             "keep_history": True, "dictionary": [], "corrections": [], "welcomed": False, "theme": DEFAULT_THEME, "startup_set": False, "pill_at": None, "clean": True, "fit": True, "leave_out": [],
             "styles": {}, "shortcuts": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "guess_names": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": True, "live": True, "summary_language": "English", "notes_kind": "meeting", "paragraphs": True, "guided": False, "quiet": True, "screen_names": True, "code": True,
             "rewrites": [["Polish", "Improve the wording: clear, correct and natural. Keep the meaning and the language."], ["Shorter", "Make this shorter. Keep every fact."],
@@ -87,6 +87,8 @@ class Store:
         self.history = self._read("history.json", [])
         if win.key_code(self.data["key"]) is None:
             self.data["key"] = DEFAULTS["key"]
+        if self.data["command_key"] and self.data["command_key"] not in win.COMMAND_KEYS:
+            self.data["command_key"] = DEFAULTS["command_key"]
         for name, known in (("mode", MODES),):
             if self.data[name] not in known:
                 self.data[name] = DEFAULTS[name]
@@ -145,7 +147,7 @@ class Store:
         for k, v in d["settings"].items():
             if k not in names or k not in DEFAULTS or type(v) is not type(DEFAULTS[k]):
                 continue
-            if (k == "mode" and v not in MODES) or (k == "key" and win.key_code(v) is None) or (k == "summary_language" and v not in meeting.LANGUAGES):
+            if (k == "mode" and v not in MODES) or (k == "key" and win.key_code(v) is None) or (k == "command_key" and v and v not in win.COMMAND_KEYS) or (k == "summary_language" and v not in meeting.LANGUAGES):
                 continue
             if k in ("corrections", "snippets", "rewrites") and not all(isinstance(x, list) and len(x) == 2 and all(isinstance(s, str) for s in x) for x in v):
                 continue
@@ -314,7 +316,7 @@ class Controller(QObject):
         self.drive, self.saving, self.drive_next, self.drive_told = Drive(store.folder), threading.Lock(), 0.0, False
         self.raw, self.order, self.meeting, self.thinking, self._meetings = "", "", None, False, None
         self.meeting_files = ThreadPoolExecutor(1, "meeting files")
-        self.keys = win.KeyListener(win.key_code(store["key"]), self.action.emit, store["shortcuts"])
+        self.keys = win.KeyListener(win.key_code(store["key"]), self.action.emit, store["shortcuts"], win.key_code(store["command_key"]))
         self.action.connect(self.handle)
         self.fixed.connect(self._fixed)
         self.name_undone.connect(self._name_undone)
@@ -491,6 +493,8 @@ class Controller(QObject):
         if time.monotonic() >= self._tidy_next:
             self.tidy_sounds()
         self.worker.submit(self.engine.unload_if_idle, self.store["idle_minutes"])
+        if not self.session and (not self.hands.apps or time.monotonic() - self.hands.looked > 3600):
+            self.hand.submit(self.hands.refresh)
         if self.ear and not self.session:
             self.ear.rest_if_idle(self.store["idle_minutes"])
         if not self.store["idle_minutes"]:
@@ -532,6 +536,8 @@ class Controller(QObject):
             self.compose()
         elif action == "command":
             self.command()
+        elif action.startswith("command_"):
+            self._command_key(action[8:])
         elif action == "language":
             modes = list(Home.SPEAK)
             self.set_mode(modes[(modes.index(self.store["mode"]) + 1) % len(modes)], announce=True)
@@ -731,10 +737,34 @@ class Controller(QObject):
         self.keys.reset()
         self.keys.click()
 
+    def _command_key(self, what):
+        """Held: listens until the key is let go. Tapped: listens until the command is over."""
+        s = self.session if self.session and self.session.get("command") else None
+        if what == "down":
+            if s:
+                return self.command()  # a second tap
+            if self.session or self.phase == "working" or self.clipboard is not None:
+                return
+            self.hand.submit(self.hands.refresh)
+            self.keys.reset()
+            self.commanding = True
+            self.begin()
+            if self.session:
+                self.session["held"] = True
+        elif s and s.get("held") and not s.get("ending"):
+            if what == "up":
+                self.finish()
+            elif what == "tap":
+                s["held"] = False
+                self.keys.click()
+            else:
+                self.handle("discard")
+
     def _obey(self, s):
         """Runs in the thread for commands."""
         try:
-            heard = join(s["texts"]).strip()
+            d = self.store.data
+            heard = tidy(join(s["texts"]), d["corrections"], d["dictionary"], marks=False, clean=False).strip()
             actions = understand(heard, self.hands.refresh()) if heard else []
             if not actions:
                 return self.finished.emit(None, "", f"“{heard[:60]}” isn't a command I know" if heard else "")
@@ -746,6 +776,11 @@ class Controller(QObject):
 
     def _heard_command(self, s, r):
         """Ends a command by itself: a moment after the last word, or when nobody speaks."""
+        if s.get("held"):
+            if time.monotonic() - s["mic_started"] > 2 * COMMAND_LONGEST:  # the key got stuck
+                self.finish()
+                return True
+            return
         now, quiet = time.monotonic(), quiet_since(r.peek()) if r else None
         if quiet is not None:
             s["spoke"] = True
@@ -1161,6 +1196,12 @@ class Controller(QObject):
             if text and guessing:
                 nonword = self.context.nonword if getattr(self, "context", None) else None
                 text, guesses = guess_names(text, d, getattr(self.engine, "editor", None), nonword, log)
+            if text and getattr(self, "hands", None) and d["guess_names"] and not getattr(self.engine, "editor", None):  # no model here that could read the sentence
+                try:
+                    text, programs = name_programs(text, self.hands.apps, {(name_form(a), name_form(b)) for a, b in d["ignored"]})
+                    guesses = guesses + programs
+                except Exception as e:
+                    log(e)
             text, enter = enter_said(text) if d["say_enter"] else (text, False)
             if live and s.get("short"):
                 text, enter = "", False

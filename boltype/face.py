@@ -55,7 +55,7 @@ BOOL_SETTINGS = (
 )
 SIMPLE_SETTINGS = (
     *BOOL_SETTINGS, "idle_minutes", "auto_meeting", "summary_language",
-    "notes_kind", "key", "mic", "theme", "copy_to", "my_name", "mode",
+    "notes_kind", "key", "command_key", "mic", "theme", "copy_to", "my_name", "mode",
 )
 
 STYLE_CHOICES = [
@@ -292,6 +292,7 @@ class Face(QWidget):
             "summary_language": is_lang,
             "notes_kind": is_notes_kind,
             "key": is_key,
+            "command_key": lambda v: type(v) is str and (v == "" or v in win.COMMAND_KEYS and v != self.store["key"]),
             "theme": is_theme,
             "mode": is_mode,
             "my_name": is_name,
@@ -490,6 +491,10 @@ class Face(QWidget):
             self.c.handle("discard")
             self.c.keys.set_key(win.key_code(value))
             self._mark("key", "fixedKeys", "settings", "lists")
+        elif name == "command_key":
+            self.c.handle("command_off")
+            self.c.keys.set_command(win.key_code(value))
+            self._mark("fixedKeys", "settings")
         elif name == "shortcuts":
             self.c.keys.set_shortcuts(value)
             self._mark("shortcuts")
@@ -850,6 +855,8 @@ class Face(QWidget):
         if key == "settings":
             out = {name: s[name] for name in SIMPLE_SETTINGS}
             out["startup"] = bool(self._startup)
+            if out["command_key"] == s["key"]:
+                out["command_key"] = ""  # dictating comes first
             return out
         if key == "lists":
             cur_key = s["key"]
@@ -858,6 +865,7 @@ class Face(QWidget):
                 keys.append(cur_key)
             return {
                 "keys": keys,
+                "commandKeys": [k for k in win.COMMAND_KEYS if k != cur_key],
                 "mics": self._mic_list(),
                 "languages": list(meeting.LANGUAGES),
                 "hasServer": self._has_server(),
@@ -882,6 +890,7 @@ class Face(QWidget):
             return [
                 {"keys": f"Hold {k}", "what": "Dictate"},
                 {"keys": f"{k} twice", "what": "Hands-free; tap once to stop"},
+                *([{"keys": f"Hold {s['command_key']}", "what": "Tell the PC what to do: open, play, search, click"}] if s["command_key"] not in ("", k) else []),
                 {"keys": "Esc", "what": "Throw it away"},
                 {"keys": "Ctrl + Shift + Alt + 1 to 4", "what": "Rewrite the selected text"},
             ]

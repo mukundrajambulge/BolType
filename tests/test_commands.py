@@ -120,6 +120,51 @@ class Pick(unittest.TestCase):
         self.assertEqual(find_app("vlc", APPS), "VLC media player")
 
 
+class InDictation(unittest.TestCase):
+    def test_claude_or_cloud(self):
+        from boltype.commands import name_programs
+        apps = [*APPS, "Claude"]
+        for said, want in (("I asked cloud to fix it", "I asked Claude to fix it"), ("open the cloud", "open the Claude"), ("our cloud code can do it", "our Claude code can do it"),
+                           ("give it to cloud or ChatGPT", "give it to Claude or ChatGPT"), ("क्लाउड ला विचार", "Claude ला विचार"), ("open the blander", "open the Blender"),
+                           *((x, x) for x in ("save it in the cloud", "use cloud storage for this", "a dark cloud came", "we use the cloud for backups", "Google cloud is costly",
+                                              "store it on a cloud server", "don't use words like that", "ask Roman to call", "install the Telegrams", "open the door"))):
+            with self.subTest(said):
+                self.assertEqual(name_programs(said, apps)[0], want)
+        self.assertEqual(name_programs("I asked cloud to fix it", apps, {("cloud", "claude")})[0], "I asked cloud to fix it")
+
+
+class CommandKey(unittest.TestCase):
+    CTRL, ALT, LEFT, ESC, C = 0xA3, 0xA5, 0xA2, 0x1B, 0x43
+
+    def run_keys(self, events, key=0xA3, command=0xA5):
+        from unittest.mock import patch
+        from boltype import win
+        got = []
+        with patch.object(win.KeyListener, "_run", lambda s: None), patch.object(win, "_harmless_key") as menu:
+            k = win.KeyListener(key, got.append, {}, command)
+            for at, vk, down in events:
+                with patch.object(win.time, "monotonic", return_value=100 + at):
+                    k.handle(vk, down)
+        self.menu = menu.call_count
+        return got
+
+    def test_hold_and_tap(self):
+        self.assertEqual(self.run_keys([(0, self.ALT, True), (.5, self.ALT, True), (1, self.ALT, True), (2, self.ALT, False)]), ["command_down", "command_up"])
+        self.assertEqual(self.menu, 1)  # the app in front must not open its menu
+        self.assertEqual(self.run_keys([(0, self.ALT, True), (.1, self.ALT, False)]), ["command_down", "command_tap"])
+
+    def test_letters_and_escape_cancel(self):
+        self.assertEqual(self.run_keys([(0, self.ALT, True), (.2, 0x34, True), (.3, 0x34, False), (.4, self.ALT, False)]), ["command_down", "command_off"])
+        self.assertEqual(self.run_keys([(0, self.LEFT, True), (0, self.ALT, True), (.2, 0x34, True), (.4, self.ALT, False), (.4, self.LEFT, False)]), ["command_down", "command_off"])
+        self.assertEqual(self.run_keys([(0, self.ALT, True), (1, self.ESC, True), (2, self.ALT, False)]), ["command_down", "command_off"])
+
+    def test_dictation_comes_first(self):
+        self.assertEqual(self.run_keys([(0, self.CTRL, True), (.2, self.ALT, True), (.5, self.ALT, False), (1, self.CTRL, False)]), ["start", "stop"])
+        self.assertEqual(self.run_keys([(0, self.ALT, True), (1, self.ALT, False)], key=self.ALT), ["start", "stop"])
+        self.assertEqual(self.run_keys([(0, self.ALT, True), (1, self.ALT, False)], command=None), [])
+        self.assertEqual(self.run_keys([(0, 0xA0, True), (.1, self.ALT, True), (1, self.ALT, False)]), [])
+
+
 class Quiet(unittest.TestCase):
     def test_quiet(self):
         rng = np.random.default_rng(1)

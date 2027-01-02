@@ -94,6 +94,7 @@ PAIR_KEYS = {
     "Alt+Win": ("Alt", "Win"),
     "Shift+Win": ("Shift", "Win"),
 }
+COMMAND_KEYS = ("Right Alt", "F8", "F9", "Pause", "Insert", "Menu key", *MOUSE_KEYS)  # held for a voice command
 _PAIR_BY_SET = {frozenset(v): k for k, v in PAIR_KEYS.items()}
 _ALL_KEYS = {**KEYS, **_EXTRA_KEYS, **MOUSE_KEYS, **PAIR_KEYS}
 _KEY_BY_VK = {v: k for k, v in {**KEYS, **_EXTRA_KEYS}.items()}
@@ -289,7 +290,10 @@ class KeyListener:
     """Notices the dictation key. Windows sends BolType a copy of each key press after the fact (raw input), so BolType can't
     delay or block the keyboard, even when it is busy or stuck. Other keys are only compared with Esc, never stored or sent."""
 
-    def __init__(self, vk, on_action, shortcuts=None):
+    command_vk, command_since = None, 0.0  # the key for voice commands, and since when it is held
+
+    def __init__(self, vk, on_action, shortcuts=None, command=None):
+        self.command_vk = command
         self.vk, self.on_action, self.machine, self.lock = vk, on_action, KeyGestures(), threading.RLock()
         self.shortcuts, self.hwnd, self.taken = dict(shortcuts or {}), None, {}
         self.typed_since = True  # another key was pressed since the last dictation
@@ -321,7 +325,7 @@ class KeyListener:
 
     def _sync_mouse(self):
         with self.lock:
-            want = is_mouse_key(self.vk) or self._capture is not None
+            want = is_mouse_key(self.vk) or is_mouse_key(self.command_vk) or self._capture is not None
             hwnd = self.hwnd
         if not hwnd or want == self._mouse_on:
             return
@@ -476,6 +480,29 @@ class KeyListener:
             return steps
         return {"discard": ["tap"], "stop": ["stop_short"] if now - self.pressed_at < 0.4 else steps}[steps[0]]
 
+    def _command(self, vk, down):
+        """The key for voice commands -> actions, or None when this press has nothing to do with it."""
+        if self.command_vk is None:
+            return None
+        if vk == self.command_vk:
+            if self.command_since:
+                if down:
+                    return []  # the keyboard repeats it
+                held, self.command_since = time.monotonic() - self.command_since, 0.0
+                return ["command_up" if held >= 0.4 else "command_tap"]
+            used = vk == self.vk or is_pair_key(self.vk) and MOD_FAMILY.get(vk) in self.vk
+            others = self.held_mods - {vk, *([0xA2] if vk == 0xA5 else [])}  # AltGr comes with a Left Ctrl of its own
+            if not down or used or others or self.machine.running:
+                return None
+            self.command_since = time.monotonic()
+            if MOD_FAMILY.get(vk) == "Alt":
+                _harmless_key()
+            return ["command_down"]
+        if self.command_since and down and vk != 0xA2:  # it was for a letter or a shortcut
+            self.command_since = 0.0
+            self.on_action("command_off")
+        return None
+
     def _handle_normal(self, vk, down, bit):
         required, letter = self.language_key or (0, None)
         altgr = 0xA2 in self.mods and 0xA5 in self.mods and 0xA4 not in self.mods
@@ -533,7 +560,9 @@ class KeyListener:
                 if not down:
                     self._ignore_until_up.discard(vk)
             else:
-                actions = self._handle_normal(vk, down, bit)
+                actions = self._command(vk, down)
+                if actions is None:
+                    actions = self._handle_normal(vk, down, bit)
         if done is not None:
             self._post_mouse()
             done(*result)
@@ -558,6 +587,11 @@ class KeyListener:
             self.vk, self.machine = vk, KeyGestures()
             self.stop_on_release = False
             self._pair_active = False
+        self._post_mouse()
+
+    def set_command(self, vk):
+        with self.lock:
+            self.command_vk, self.command_since = vk, 0.0
         self._post_mouse()
 
     def set_shortcuts(self, d):
@@ -978,7 +1012,7 @@ def migrate_shortcut(shell_folder):
         raise FileExistsError("The Lekhani shortcut points to a different program")
 
 
-VERSION = "73"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "74"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]
