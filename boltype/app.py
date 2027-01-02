@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QApplication, QKeySequenceEdit, QMenu, QSystemTray
 
 from . import calls, meeting, webview, win
 from .again import KEEP_MOST, Kept
+from .commands import Hands, quiet_since, understand
 from .context import Context
 from .myvoice import MyVoice
 from .quiet import Quiet
@@ -45,6 +46,7 @@ DEFAULTS = {"mode": "auto", "key": "Right Ctrl", "roman": False, "marks": True, 
             "styles": {}, "shortcuts": {}, "telegram": False, "drive": False, "drive_all": True, "drive_docs": {}, "drive_waiting": [], "copy_to": "", "apps": {}, "mic": "", "grammar": True, "guess_names": True, "snippets": [], "my_name": "", "learn": True, "learned": [], "noticed": [], "ignored": [], "meeting_pc": True, "quick": False, "learn_voice": False, "auto_meeting": "start", "only_here": False, "say_enter": True, "live": True, "summary_language": "English", "notes_kind": "meeting", "paragraphs": True, "guided": False, "quiet": True, "screen_names": True, "code": True,
             "rewrites": [["Polish", "Improve the wording: clear, correct and natural. Keep the meaning and the language."], ["Shorter", "Make this shorter. Keep every fact."],
                          ["To English", "Translate to natural English."], ["AI prompt", "Turn this into a clear prompt for an AI assistant: the goal, the details, and what the result should look like."]]}
+COMMAND_QUIET, COMMAND_LONGEST = 1.1, 15  # seconds: a voice command ends this long after its last word, and never runs longer
 LONGEST = 600  # seconds, in case the key gets stuck
 MOVED = "Click where the text should go, or press Ctrl+V"
 FAILED = "Not written yet. Press Try again."
@@ -281,7 +283,7 @@ class Controller(QObject):
     meeting_changed, answered = Signal(), Signal(object, str)
     meetings_answered, meeting_rewritten = Signal(str, str, list), Signal(object, object, object)
     fixed, lesson, said, drive_changed = Signal(str, str, bool), Signal(), Signal(str), Signal(str)
-    unplaced, placed = Signal(str), Signal()
+    unplaced, placed, told = Signal(str), Signal(), Signal(str)
     sent, called, signed_in, newer = Signal(str, str), Signal(str), Signal(), Signal()
     retried, name_undone = Signal(str, str, str), Signal(list)
     again_done, history_changed = Signal(object, str, str, str, bool), Signal()
@@ -334,6 +336,9 @@ class Controller(QObject):
         self.level.connect(self._level)
         self.copied.connect(self._edit)
         self.clipboard = self.editing = self.ahead = None
+        self.commanding, self.hand = False, ThreadPoolExecutor(1, "commands")
+        self.told.connect(self.show)
+        self.hands = Hands(self.told.emit, log, diary)
         self.missing_mic = None
         self.inputs, self.test_mic = Microphones(sd, log), None
         self.opener = ThreadPoolExecutor(1, "microphone")
@@ -525,6 +530,8 @@ class Controller(QObject):
             self.toggle_meeting()
         elif action == "write":
             self.compose()
+        elif action == "command":
+            self.command()
         elif action == "language":
             modes = list(Home.SPEAK)
             self.set_mode(modes[(modes.index(self.store["mode"]) + 1) % len(modes)], announce=True)
@@ -712,6 +719,41 @@ class Controller(QObject):
         self.keys.reset()
         self.keys.click()
 
+    def command(self):
+        """Ctrl+Alt+C: listen for a command and carry it out. It stops listening by itself; pressing again stops it at once."""
+        if self.session and self.session.get("command"):
+            self.keys.reset()
+            return self.finish()
+        if self.session or self.phase == "working" or self.clipboard is not None:
+            return
+        self.hand.submit(self.hands.refresh)
+        self.commanding = True
+        self.keys.reset()
+        self.keys.click()
+
+    def _obey(self, s):
+        """Runs in the thread for commands."""
+        try:
+            heard = join(s["texts"]).strip()
+            actions = understand(heard, self.hands.refresh()) if heard else []
+            if not actions:
+                return self.finished.emit(None, "", f"“{heard[:60]}” isn't a command I know" if heard else "")
+            self.finished.emit(None, "", actions[0].say)
+            self.hands.run(actions)
+        except Exception as e:
+            log(e)
+            self.finished.emit(e, "", "")
+
+    def _heard_command(self, s, r):
+        """Ends a command by itself: a moment after the last word, or when nobody speaks."""
+        now, quiet = time.monotonic(), quiet_since(r.peek()) if r else None
+        if quiet is not None:
+            s["spoke"] = True
+        if s.get("spoke") and (quiet or 0) >= COMMAND_QUIET or now - s["mic_started"] > (COMMAND_LONGEST if s.get("spoke") else 7):
+            self.keys.reset()
+            self.finish()
+            return True
+
     def edit(self, order=""):
         """Ctrl+Alt+X: copy the selected text, then listen to what should happen to it. With an order: do that."""
         if self.session or self.phase == "working" or self.clipboard is not None:
@@ -834,12 +876,15 @@ class Controller(QObject):
 
     def begin(self):
         editing, self.editing = self.editing, None
+        command, self.commanding = self.commanding, False
         if self.session:
             return
         self.live_text = ""
         self.levels = [0.0] * 14
         s = self.session = {"recorder": None, "mode": self.store["mode"], "language": None, "texts": [], "chunks": [], "used_modes": [],
                             "cancelled": False, "started": time.time(), "mic_started": time.monotonic(), "edit": editing, "chosen_mic": self.store["mic"]}
+        if command:
+            s["command"], s["mic_notice"] = True, ("Say a command", time.monotonic() + 3)
         self.opener.submit(self._open_dictation, s, s["chosen_mic"])
         self.set("recording")
         self._sound("begin")
@@ -851,12 +896,12 @@ class Controller(QObject):
             log(e)
         try:
             scan = self.store["screen_names"] or self.store["code"]
-            if (scan or self.store["fit"]) and not editing:
+            if (scan or self.store["fit"]) and not editing and not command:
                 self.session["context"] = self.context.look(scan)
         except Exception as e:
             log(e)
-        self.worker.submit(self.engine.prepare, self.store["mode"], bool(editing) or self.store["grammar"] or self._guessing_names())  # so that it is ready when the sound comes
-        if self.store["live"] and not editing and not self.meeting_starting and not (self.meeting and self.meeting.state == "listening"):
+        self.worker.submit(self.engine.prepare, self.store["mode"], not command and (bool(editing) or self.store["grammar"] or self._guessing_names()))  # so that it is ready when the sound comes
+        if self.store["live"] and not editing and not command and not self.meeting_starting and not (self.meeting and self.meeting.state == "listening"):
             try:
                 self._start_live(s)
             except Exception as e:
@@ -951,6 +996,8 @@ class Controller(QObject):
         if r and not s.get("recovering") and r.lost():
             s["recovering"] = True
             self.opener.submit(self._recover_mic, s)
+        if s.get("command") and self._heard_command(s, r):
+            return
         enough = 60 if self.engine.remote else 100 if self._strong() else None  # 3 s, or the 5 s that engine.language() listens to
         if r and enough and s["mode"] == "auto" and not s.get("asked") and len(r.parts) >= enough:
             s["asked"] = True
@@ -1067,7 +1114,7 @@ class Controller(QObject):
     def _mic_closed(self, s, audio):
         if s.get("mic_problem") and not self.session and self.phase == "working":
             self.set("working", s["mic_problem"])
-        if "chunks" in s:
+        if "chunks" in s and not s.get("command"):
             try:
                 self._keep_recording(s, audio, s.get("tap") or s.get("short", False))
             except Exception as e:
@@ -1102,6 +1149,8 @@ class Controller(QObject):
                         except Exception as e:
                             log(e)
             d = self.store.data
+            if s.get("command"):
+                return self.hand.submit(self._obey, s)
             if s["edit"]:
                 return self._change(s)
             raw, retry = join(s["texts"]), s.get("retry", False)

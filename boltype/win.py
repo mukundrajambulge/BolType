@@ -101,8 +101,8 @@ _BAD_FUNCTION_VKS = {0x70, 0x74, 0x7A, 0x7B}  # F1, F5, F11, F12
 _TYPING_VKS = {0x20, 0x0D, *range(0x30, 0x3A), *range(0x41, 0x5B)}
 MODIFIERS = (0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C)
 NO_LETTERS = {0x14, 0x2C, 0x90, 0x91, *range(0xA6, 0xB8)}  # Caps Lock, Print Screen, volume, media: they leave text and caret alone
-SHORTCUTS = {"again": "Ctrl+Alt+Z", "edit": "Ctrl+Alt+X", "write": "Ctrl+Alt+W", "meeting": "Ctrl+Alt+N", "language": "Ctrl+Alt+L"}
-HOTKEYS = {"again": 1, "edit": 2, "write": 9, "meeting": 10, "language": 11}
+SHORTCUTS = {"again": "Ctrl+Alt+Z", "edit": "Ctrl+Alt+X", "write": "Ctrl+Alt+W", "meeting": "Ctrl+Alt+N", "language": "Ctrl+Alt+L", "command": "Ctrl+Alt+C"}
+HOTKEYS = {"again": 1, "edit": 2, "write": 9, "meeting": 10, "language": 11, "command": 12}
 HOT_ACTIONS = {hid: action for action, hid in HOTKEYS.items()}
 MOD_BITS = {0xA0: 4, 0xA1: 4, 0xA2: 2, 0xA3: 2, 0xA4: 1, 0xA5: 1}
 
@@ -978,7 +978,7 @@ def migrate_shortcut(shell_folder):
         raise FileExistsError("The Lekhani shortcut points to a different program")
 
 
-VERSION = "71"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "72"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]

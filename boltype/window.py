@@ -2118,7 +2118,7 @@ class Settings(SlideStack):
         empty(self.keys)
         rows = ((f"Hold {key}", "Dictate", None), (f"{key} twice", "Hands-free; tap once to stop", None), ("Esc", "Throw it away", None),
                 ("", "Start or stop meeting notes", "meeting"), ("", "Say what you need, and it writes it", "write"),
-                ("", "Change the selected text by voice", "edit"), ("", "Type the last dictation again", "again"),
+                ("", "Change the selected text by voice", "edit"), ("", "Tell the PC what to do: open, play, search, click", "command"), ("", "Type the last dictation again", "again"),
                 ("", "Switch the language I speak", "language"),
                 ("Ctrl + Shift + Alt + 1 to 4", "Rewrite the selected text", None))
         for i, (k, what, action) in enumerate(rows):

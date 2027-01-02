@@ -81,6 +81,7 @@ APP_KINDS = ("email", "chat", "work", "other")
 SHORTCUT_LABELS = (
     ("meeting", "Start or stop meeting notes"),
     ("write", "Say what you need, and it writes it"),
+    ("command", "Tell the PC what to do: open, play, search, click"),
     ("edit", "Change the selected text by voice"),
     ("again", "Type the last dictation again"),
     ("language", "Switch the language I speak"),
