@@ -30,6 +30,7 @@ from .core import enter_said, RATE, code_words, cut_long, cut_spoken, empty_reas
 from .own import replace_heard, split_at
 from .engine import Engine
 from .learn import Learner, fixes, judge
+from .ear import Ear
 from .live import Live
 from .remote import Grammar, Upload, guess_names
 from .recorder import Microphones, NO_MIC, Recorder
@@ -296,6 +297,13 @@ class Controller(QObject):
             log(e)
         self.phase, self.note, self.levels, self.session = "idle", "", [0.0] * 14, None
         self.worker = ThreadPoolExecutor(1, "dictation")
+        self.ear = None  # hears the live words, if its files are here; see ear.py
+        if isinstance(getattr(engine, "folder", None), str):
+            try:
+                ear = Ear(engine.folder, os.path.join(store.folder, "ear"), log)
+                self.ear = None if ear.broken else ear
+            except Exception as e:
+                log(e)
         self.last_window, self.last_text = None, ""
         self.recent, self.finished_meeting = [], None
         self.live_text, self.live_before = "", None
@@ -474,6 +482,8 @@ class Controller(QObject):
         if time.monotonic() >= self._tidy_next:
             self.tidy_sounds()
         self.worker.submit(self.engine.unload_if_idle, self.store["idle_minutes"])
+        if self.ear and not self.session:
+            self.ear.rest_if_idle(self.store["idle_minutes"])
         if not self.store["idle_minutes"]:
             self.engine.keep_awake(self.store["grammar"] or self._guessing_names())
         if not self.session:
@@ -863,6 +873,8 @@ class Controller(QObject):
         s["live_keep"] = lambda: self.context.keep(ticket, window)
         s["live_audio"] = threading.Lock()
         s["live_program"] = program
+        if self.ear:
+            self.ear.wake()
         threading.Thread(target=self._live, args=(s, live, key, before), daemon=True, name="live").start()
         self.keys.live = True
 
@@ -878,7 +890,11 @@ class Controller(QObject):
                     wav = r.peek() if r else ()
                 stamp = (piece, mode, len(wav))
                 got = None
-                if len(wav) >= RATE and stamp != seen and not live.stop.is_set():
+                ear, heard = self.ear, None
+                if ear and ear.usable:
+                    if len(wav) >= RATE // 2:
+                        heard = ear.hear(wav, (s["started"], piece, mode), mode, getattr(self.engine, "marathi", False))
+                elif len(wav) >= RATE and stamp != seen and not live.stop.is_set():
                     if seen and seen[:2] != stamp[:2]:
                         live.previous, live.languages = [], []
                     seen = stamp
@@ -892,6 +908,8 @@ class Controller(QObject):
                             if len(wav) >= 2.5 * RATE:  # less says little about the language
                                 live.languages.append(got[1])
                             live.hear(got[0])
+                        if heard and piece == len(live.pieces) and mode == s["mode"]:
+                            live.listen(heard[0], heard[1], 6 if live.started else 2)
                         d = self.store.data
                         target = live.target(s["texts"][:], d)
                     held = win.held_modifiers()
@@ -2192,6 +2210,8 @@ class App:
         self.tray.activated.connect(lambda why: self.open_settings() if why == QSystemTrayIcon.Trigger else None)
         self.tray.show()
         self.qt.aboutToQuit.connect(self.c.clear_recording)
+        if self.c.ear:
+            self.qt.aboutToQuit.connect(self.c.ear.rest)
         self.qt.aboutToQuit.connect(lambda: self.c.quiet.close(2))
         self.c.start_tidy(self.settings)
 
@@ -2301,6 +2321,8 @@ def main():
     if "BOLTYPE_NAME" not in os.environ:
         threading.Thread(target=show_logo, daemon=True, name="logo").start()
     app.c.worker.submit(app.c.engine.prepare, app.store["mode"], app.store["grammar"] or app.c._guessing_names())
+    if app.c.ear and app.store["live"]:
+        app.c.ear.wake()
     code = app.qt.exec()
     try:
         app.c.quiet.close(2)

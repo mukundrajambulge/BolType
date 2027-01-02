@@ -96,7 +96,8 @@ CREDITS_BIG = (
 )
 CREDITS_LOCAL = (
     "Speech models on this PC: Shruti Hindi and Shruti Marathi by Udgam Labs, built on Cactus Whistle "
-    "(Apache License 2.0)."
+    "(Apache License 2.0). "
+    "Words shown while you speak: TinyASR by Telegram (Apache License 2.0) with Silero VAD (MIT License)."
 )
 
 

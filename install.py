@@ -50,6 +50,31 @@ def models():
             f.write(data)
 
 
+def live_words():
+    """TinyASR by Telegram hears the words shown while you speak (73 MB from huggingface.co and github.com). Lekhani also works without it."""
+    with open(os.path.join(HERE, "models", "MANIFEST.json"), encoding="utf-8") as f:
+        known = {name.split("/")[1]: v["sha256"] for name, v in json.load(f).items() if name.startswith("telegram/")}
+    os.makedirs(os.path.join(HERE, "models", "telegram"), exist_ok=True)
+    for name, sha in known.items():
+        path = os.path.join(HERE, "models", "telegram", name)
+        if os.path.exists(path):
+            continue
+        print("Downloading live words", name)
+        url = ("https://raw.githubusercontent.com/dkaraush/tinyasr/82df8aaa266baacd80f54f80459028dd24e55b31/web/" if name.endswith(".wasm") else
+               "https://huggingface.co/TelegramMessenger/TinyASR/resolve/688bb321efd4609a4ff1378647faba0a6ce4e48e/models/") + name
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                data = r.read()
+        except OSError as e:
+            print("Skipped:", e)
+            continue
+        if hashlib.sha256(data).hexdigest() != sha:
+            print("Skipped: not the expected file")
+            continue
+        with open(path, "wb") as f:
+            f.write(data)
+
+
 def slim(packages):
     """Takes away the parts of the packages that Lekhani never uses: about 200 MB of 350."""
     keep = ("Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll", "Qt6Svg.dll", "Qt6Network.dll", "QtCore.pyd", "QtGui.pyd", "QtWidgets.pyd",
@@ -79,6 +104,7 @@ def main(target=os.path.join(os.path.expanduser("~"), "BolType"), shortcuts=True
     if os.path.isdir(target) and os.listdir(target) and not updating:
         sys.exit(f"{target} already holds something else. Rename it first.")
     models()
+    live_words()
     print("Copying Lekhani to", target)
     for name in ("boltype", "models", "tests", "server"):
         shutil.copytree(os.path.join(HERE, name), os.path.join(target, name), dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))

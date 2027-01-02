@@ -70,6 +70,7 @@ class StubController(QObject):
     said = Signal(str)
 
     def __init__(self, store):
+        self.ear = None
         super().__init__()
         self.store = store
         self.engine = SimpleNamespace(editor=True, remote=True, telegram=True, links=(True, True))

@@ -73,6 +73,7 @@ class Live:
         self.unsure = ""  # why the caret may be elsewhere; live words pause until it is seen behind the text again
         self.lock, self.stop, self.done = threading.RLock(), threading.Event(), threading.Event()
         self.pieces, self.current, self.previous, self.languages = [], [], [], []
+        self.fixed = self.waited = 0  # see listen()
         self.clicked()
 
     def hear(self, raw):
@@ -88,6 +89,17 @@ class Live:
         self.current += words[at:at + n]
         self.previous = keys
 
+    def listen(self, final, maybe, patience):
+        """From ear.py. final: words that stay; maybe: words that may still change. New words come at once, changed ones only after
+        `patience` rounds or when they are final: nobody likes words that flicker."""
+        words, n = final + maybe, len(self.current)
+        self.waited += 1
+        if len(words) >= n and all(_word(a) == _word(b) for a, b in zip(self.current, words)):
+            self.current, self.waited = self.current + words[n:], 0
+        elif self.waited >= patience or len(final) > self.fixed:
+            self.current, self.waited = words, 0
+        self.fixed = len(final)
+
     def mode(self, mode):
         """In auto two models listen, which takes twice as long: only until they have agreed on the language twice."""
         last = self.languages[-2:]
@@ -95,7 +107,7 @@ class Live:
 
     def cut(self):
         self.pieces.append(" ".join(self.current))
-        self.current, self.previous, self.languages = [], [], []
+        self.current, self.previous, self.languages, self.fixed, self.waited = [], [], [], 0, 0
 
     def target(self, texts, d):
         return join(provisional(t, d) for t in [*texts, *self.pieces[len(texts):], " ".join(self.current)])

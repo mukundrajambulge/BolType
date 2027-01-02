@@ -71,14 +71,16 @@ class View(QWidget):
     failed = Signal(str)
     log = staticmethod(lambda e: None)
 
-    def __init__(self, folder, data, page="index.html", parent=None):
-        """folder: with the page; data: where the engine keeps its own files"""
+    def __init__(self, folder, data, page="index.html", parent=None, more=None, flags="", hidden=False):
+        """folder: with the page; data: where the engine keeps its own files; more: other folders the page may read, {host: folder};
+        flags: for the engine, one set for each data folder; hidden: works although nobody sees it"""
         super().__init__(parent)
         from PySide6.QtCore import Qt
         self.setAttribute(Qt.WA_NativeWindow)
         self.setAttribute(Qt.WA_DontCreateNativeAncestors)
         self.setFocusPolicy(Qt.StrongFocus)
         self.folder, self.data, self.page = folder, data, page
+        self.more, self.flags, self.hidden = more or {}, flags, hidden
         self.environment = self.controller = self.web = None
         self.waiting, self.shown = [], None
         QTimer.singleShot(0, self, self._start)
@@ -92,7 +94,17 @@ class View(QWidget):
             os.makedirs(self.data, exist_ok=True)
             create = ctypes.WinDLL(path).CreateWebViewEnvironmentWithOptionsInternal
             create.argtypes, create.restype = [ctypes.c_bool, ctypes.c_int, w.LPCWSTR, P, P], ctypes.HRESULT
-            create(True, 0, self.data, None, _Handler(self._environment, ctypes.c_long).pointer)
+            name = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
+            before = os.environ.get(name)
+            if self.flags:
+                os.environ[name] = self.flags
+            try:
+                create(True, 0, self.data, None, _Handler(self._environment, ctypes.c_long).pointer)
+            finally:
+                if self.flags:
+                    os.environ.pop(name)
+                    if before is not None:
+                        os.environ[name] = before
         except Exception as e:
             self._fail(e)
 
@@ -142,6 +154,8 @@ class View(QWidget):
         third = P()
         _call(web, 0, [P, P], ctypes.byref(GUID("a0d6df20-3b92-416d-aa0c-437a9c727857")), ctypes.byref(third))
         _call(third, 71, [w.LPCWSTR, w.LPCWSTR, ctypes.c_int], HOST, os.path.abspath(self.folder), 0)
+        for host, folder in self.more.items():
+            _call(third, 71, [w.LPCWSTR, w.LPCWSTR, ctypes.c_int], host, os.path.abspath(folder), 1)
         _release(third)
         self.fit()
         _call(web, 5, [w.LPCWSTR], f"https://{HOST}/{self.page}")
@@ -183,7 +197,7 @@ class View(QWidget):
             scale = self.devicePixelRatioF()
             if not self._use(self.controller, 6, [w.RECT], w.RECT(0, 0, round(self.width() * scale), round(self.height() * scale))):
                 return
-            visible = self.isVisible()
+            visible = self.hidden or self.isVisible()
             if visible != self.shown:
                 self.shown = visible
                 self._use(self.controller, 4, [w.BOOL], visible)

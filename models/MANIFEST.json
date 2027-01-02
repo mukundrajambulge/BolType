@@ -1150,5 +1150,29 @@
  "voices/voice.onnx": {
   "bytes": 29596979,
   "sha256": "98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5"
+ },
+ "telegram/en-ru-uk.tzf.gz": {
+  "bytes": 33400935,
+  "sha256": "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53"
+ },
+ "telegram/hi-mr-ur.tzf.gz": {
+  "bytes": 31845582,
+  "sha256": "e3e961db0dfb0fc7508b70015280a1e7aae97d5a458840ca08b7d475e59a94ed"
+ },
+ "telegram/silero_vad.onnx.gz": {
+  "bytes": 1936861,
+  "sha256": "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
+ },
+ "telegram/tinyasr-relaxed.wasm": {
+  "bytes": 881201,
+  "sha256": "02f5b68c069a71596817992adfdfeb1657e979b39fdb9463c48ecbef7acf1e1d"
+ },
+ "telegram/tinylid.bin.gz": {
+  "bytes": 3877996,
+  "sha256": "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876"
+ },
+ "telegram/tinypar.tpar.gz": {
+  "bytes": 714826,
+  "sha256": "cc84c450dd4e4fd84932e09f1e4154cced22ce2026a2e949d26ceeca072a4d50"
  }
 }

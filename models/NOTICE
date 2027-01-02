@@ -20,3 +20,6 @@ Training data (all licensed for commercial use; credit appreciated):
 - MUCS 2021 Hindi-English via dianavdavidson/MUCS-Hinglish (CC-BY-4.0 on the card; original corpus CC-BY-SA-4.0)
 
 voices/seg.onnx: pyannote segmentation 3.0 (MIT License, CNRS). voices/voice.onnx: CAM++ from 3D-Speaker (Apache License 2.0). Both as converted by k2-fsa/sherpa-onnx.
+
+telegram/: TinyASR by Telegram (https://github.com/dkaraush/tinyasr, https://huggingface.co/TelegramMessenger/TinyASR), Apache License 2.0, unchanged.
+silero_vad: Silero VAD (MIT License).
