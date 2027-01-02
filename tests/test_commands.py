@@ -68,6 +68,18 @@ class Understand(unittest.TestCase):
         self.assertEqual(short("open Word and open Calculator"), [("app", "Word"), ("app", "Calculator")])
         self.assertEqual(short("वर्ड उघड आणि कॅल्क्युलेटर उघड"), [("app", "Word"), ("app", "Calculator")])
 
+    def test_misheard_names(self):
+        apps = dict.fromkeys([*APPS, "Claude", "Claude Science", "Task Manager"], "x")
+        get = lambda text: [(a.kind, a.what if a.kind != "page" else a.what[0]) for a in understand(text, apps)]
+        for text, name in (("open cloud application", "Claude"), ("open the cloud app", "Claude"), ("open cloud science", "Claude Science"), ("open blander", "Blender 5.1"),
+                           ("open camra", "Camera"), ("open exel", "Excel"), ("open task manger", "Task Manager"), ("open VS Code", "Visual Studio Code")):
+            with self.subTest(text):
+                self.assertEqual(get(text), [("app", name)])
+        self.assertEqual(get("open what's app"), [("page", "https://web.whatsapp.com/")])
+        for text in ("banana", "premiere", "photoshop", "zoom", "figma", "discord", "canva", "steam", "notion", "slack", "cursor", "capcut"):
+            with self.subTest(text):
+                self.assertEqual(get("open " + text)[0][0], "unknown")
+
     def test_no_command(self):
         for text in ("", "Hello, how are you?", "मी उद्या पुण्याला जाणार आहे.", "don't open Chrome", "क्रोम उघडू नको", "Thank you."):
             with self.subTest(text):

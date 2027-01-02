@@ -217,6 +217,39 @@ def find_app(spoken, apps):
     return min(best)[2] if best else None
 
 
+def _apart(a, b):
+    """How differently two sound keys sound, 0 to 1. A wrong vowel counts for little: kloud, klaud."""
+    row = [0.5 * i if i and b[i - 1] in "aeiou" else float(i) for i in range(len(b) + 1)]
+    for i, x in enumerate(a, 1):
+        cost = lambda c: 0.5 if c in "aeiou" else 1.0
+        prev, row[0] = row[0], row[0] + cost(x)
+        for j, y in enumerate(b, 1):
+            swap = 0 if x == y else 0.4 if x in "aeiou" and y in "aeiou" else 1.0
+            prev, row[j] = row[j], min(row[j] + cost(x), row[j - 1] + cost(y), prev + swap)
+    return row[-1] / max(len(a), len(b), 1)
+
+
+def nearest(spoken, apps):
+    """For a name that fits nothing exactly: the program or site that sounds most like it, if it is clearly the closest. -> (kind, name)"""
+    said = [_norm(t).replace("'", "") for t in TOKEN.findall(spoken)]
+    key, first = "".join(map(sound_key, said)), {}
+    if len(key) < 4:
+        return None
+    for kind, names in (("app", [(n, n) for n in apps]), ("site", [(w, s[0]) for s in SITES for w in _spellings(s)])):
+        for way, name in names:
+            parts = [_norm(t) for t in TOKEN.findall(way)]
+            initials = len(said) > 1 and len(parts) > len(said) and parts[-1] == said[-1] and "".join(p[0] for p in parts[:-1]) == "".join(said[:-1])  # VS Code
+            keys = ["".join(map(sound_key, parts)), *(sound_key(p) for p in parts if len(parts) > 1 and len(p) > 4)]
+            far = 0.0 if initials else min(_apart(key, k) + 0.03 * (i > 0) for i, k in enumerate(keys) if k)
+            same = name.split()[0].lower()  # Telegram Desktop and the site Telegram are one thing
+            if same not in first or (far, kind) < first[same][:2]:
+                first[same] = (far, kind, name)
+    ranked = sorted(first.values())
+    if ranked and ranked[0][0] <= 0.25 and (len(ranked) < 2 or ranked[1][0] - ranked[0][0] >= 0.08):
+        return ranked[0][1:]
+    return None
+
+
 def _address(tokens):
     """"example.com", "example dot com", "example डॉट कॉम\""""
     text = re.sub(r"\s*(?:\bdot\b|डॉट)\s*", ".", " ".join(tokens), flags=re.I)
@@ -304,6 +337,9 @@ def _one(text, apps):
     where = _address(_trim(rest, THING))
     if where:
         return Action("page", ("https://" + where + "/", browser), f"Opening {where}")
+    close = nearest(" ".join(name), apps)
+    if close:
+        return Action("app", close[1], f"Opening {close[1]}") if close[0] == "app" else Action("page", (SITE[close[1]][1], browser), f"Opening {close[1]}")
     return Action("unknown", " ".join(name), f"I can't find “{' '.join(name)}” on this PC")
 
 
