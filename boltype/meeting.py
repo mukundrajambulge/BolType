@@ -10,7 +10,8 @@ from math import log
 
 import numpy as np
 
-from .core import RATE, cut_long, cut_point, fluent, levels, sound_key, tidy
+from .core import RATE, cut_long, fluent, sound_key, tidy
+from .own import split_at, loudness
 from .loopback import Loopback
 from .voices import SAME, group
 
@@ -165,7 +166,7 @@ def condense(text, write):
 def is_echo(mic, pc, start):
     """Through loudspeakers the microphone hears the others too. Does its loudness follow what the PC played?
     mic: samples; pc: loudness of the PC sound per 0.1 s since the beginning; start: where mic begins, in 0.1 s."""
-    a = np.maximum(levels(mic), -60)
+    a = np.maximum(loudness(mic), -60)
     best = 0.0
     for lag in range(-6, 7):
         at = start + lag
@@ -182,7 +183,7 @@ def sections(x):
     """-> [(from, to)] of at most 10 s, cut in pauses."""
     out, at = [], 0
     while at < len(x):
-        n = (cut_point(x[at:]) if len(x) - at > 10 * RATE else None) or len(x) - at
+        n = (split_at(x[at:]) if len(x) - at > 10 * RATE else None) or len(x) - at
         out.append((at, at + n))
         at += n
     return out
@@ -212,7 +213,7 @@ class Track:
         with self.lock:
             self.parts.append(x)
 
-    def take(self, everything=False, cut=cut_point):
+    def take(self, everything=False, cut=split_at):
         """-> (where it starts, samples) or None"""
         with self.lock:
             if not self.parts:
@@ -258,7 +259,7 @@ class Meeting:
         self.rest = np.concatenate([getattr(self, "rest", x[:0]), x])
         n = len(self.rest) // 1600 * 1600
         if n:
-            self.pc.loud.extend(levels(self.rest[:n]).tolist())
+            self.pc.loud.extend(loudness(self.rest[:n]).tolist())
             self.rest = self.rest[n:]
 
     def _listen(self):
@@ -342,7 +343,7 @@ class Meeting:
         self.changed()
 
     def _pieces(self, everything=False):
-        cut = cut_long if getattr(self.engine, "strong", False) is True else cut_point
+        cut = cut_long if getattr(self.engine, "strong", False) is True else split_at
         for track, who in ((self.pc, "Others"), (self.mic, "You")):
             while (everything or not self.ending.is_set()) and (piece := track.take(everything, cut)):
                 at, x = piece

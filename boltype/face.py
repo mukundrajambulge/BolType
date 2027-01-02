@@ -13,7 +13,7 @@ from PySide6.QtGui import QColor, QGuiApplication, QPalette
 from PySide6.QtWidgets import QApplication, QFileDialog, QVBoxLayout, QWidget
 
 from . import meeting, win
-from .core import levels
+from .own import loudness
 from .webview import View
 from .window import DriveSetup, Guide, Home, copy, look, prompt, style
 
@@ -96,7 +96,7 @@ CREDITS_BIG = (
 )
 CREDITS_LOCAL = (
     "Speech models on this PC: Shruti Hindi and Shruti Marathi by Udgam Labs, built on Cactus Whistle "
-    "(Apache License 2.0). The idea follows SayPill by Universal Everything GmbH (PolyForm Shield License 1.0.0)."
+    "(Apache License 2.0)."
 )
 
 
@@ -485,7 +485,7 @@ class Face(QWidget):
             self.scheme()
             self._mark("settings")
         elif name == "key":
-            self.c.handle("cancel")
+            self.c.handle("discard")
             self.c.keys.set_key(win.key_code(value))
             self._mark("key", "fixedKeys", "settings", "lists")
         elif name == "shortcuts":
@@ -1058,7 +1058,7 @@ class Face(QWidget):
 
     def _act_cancel(self, _):
         self.c.keys.reset()
-        self.c.handle("cancel")
+        self.c.handle("discard")
 
     def _act_copy(self, data):
         text = data.get("text")
@@ -1651,7 +1651,7 @@ class Face(QWidget):
     def _finish_mic_test(self, r):
         try:
             self.c.inputs.close(r)
-            top = float(max(levels(r.take(True))))
+            top = float(max(loudness(r.take(True))))
         except Exception:
             top = None
         finally:

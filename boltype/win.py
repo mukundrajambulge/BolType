@@ -11,7 +11,7 @@ import time
 import uuid
 import winreg
 
-from .core import KeyMachine
+from .own import KeyGestures
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -290,10 +290,10 @@ class KeyListener:
     delay or block the keyboard, even when it is busy or stuck. Other keys are only compared with Esc, never stored or sent."""
 
     def __init__(self, vk, on_action, shortcuts=None):
-        self.vk, self.on_action, self.machine, self.lock = vk, on_action, KeyMachine(), threading.RLock()
+        self.vk, self.on_action, self.machine, self.lock = vk, on_action, KeyGestures(), threading.RLock()
         self.shortcuts, self.hwnd, self.taken = dict(shortcuts or {}), None, {}
         self.typed_since = True  # another key was pressed since the last dictation
-        self.live = False
+        self.live, self.pressed_at = False, 0.0
         self.ready = self.again = False
         self.rewrites, self.write, self.meeting = [], False, False
         self.language_key, self.language_down, self.mods, self.stop_on_release = None, None, set(), False
@@ -431,7 +431,7 @@ class KeyListener:
         done(name, problem)
 
     def _capture_event(self, cap, vk, down):
-        if vk == KeyMachine.ESC and down:
+        if vk == KeyGestures.ESC and down:
             cap["held"].add(vk)
             return "", "", set(cap["held"])
         if vk in MOUSE_VKS:
@@ -463,18 +463,18 @@ class KeyListener:
 
     def _trigger_dictation(self, down, stop_bit):
         now = time.monotonic()
-        short = self.machine.state == "holding" and now - self.machine.since < 0.4
-        if down and stop_bit and self.machine.state == "locked" and not self.machine.down:
-            self.stop_on_release = True
-            return []
-        actions = self.machine.trigger(True, now) if not down and self.stop_on_release else []
-        self.stop_on_release = False
-        actions += self.machine.trigger(down, now)
-        if actions == ["cancel"] and self.machine.last_tap == now:
-            actions = ["tap"]
-        elif short and actions == ["finish"]:
-            actions = ["finish_short"]
-        return actions
+        if down:
+            self.pressed_at = now
+            if stop_bit and self.machine.running:  # may also be the first key of the language shortcut: wait until it is let go
+                self.stop_on_release = True
+                return []
+        late, self.stop_on_release = self.stop_on_release and not down, False
+        if late:
+            return self.machine.press(True, now) + self.machine.press(False, now)
+        steps = self.machine.press(down, now)
+        if down or len(steps) != 1:
+            return steps
+        return {"discard": ["tap"], "stop": ["stop_short"] if now - self.pressed_at < 0.4 else steps}[steps[0]]
 
     def _handle_normal(self, vk, down, bit):
         required, letter = self.language_key or (0, None)
@@ -499,16 +499,16 @@ class KeyListener:
             is_mod = vk in MODIFIERS
             if down and not is_mod:
                 self.stop_on_release = False
-            actions = [] if is_mod or altgr and vk != KeyMachine.ESC else self.machine.key(vk, down)
-            if down and vk not in MODIFIERS and vk not in NO_LETTERS and vk not in MOUSE_VKS and not (vk == KeyMachine.ESC and actions == ["cancel"] and getattr(self, "live", False)):
+            actions = [] if is_mod or altgr and vk != KeyGestures.ESC else self.machine.other_key(vk, down)
+            if down and vk not in MODIFIERS and vk not in NO_LETTERS and vk not in MOUSE_VKS and not (vk == KeyGestures.ESC and actions == ["discard"] and getattr(self, "live", False)):
                 self.typed_since = True
             return actions
         if vk == self.vk:
             return self._trigger_dictation(down, required & bit)
         if down and not bit:
             self.stop_on_release = False
-        actions = [] if bit or altgr and vk != KeyMachine.ESC else self.machine.key(vk, down)
-        if down and vk not in MODIFIERS and vk not in NO_LETTERS and vk not in MOUSE_VKS and not (vk == KeyMachine.ESC and actions == ["cancel"] and getattr(self, "live", False)):
+        actions = [] if bit or altgr and vk != KeyGestures.ESC else self.machine.other_key(vk, down)
+        if down and vk not in MODIFIERS and vk not in NO_LETTERS and vk not in MOUSE_VKS and not (vk == KeyGestures.ESC and actions == ["discard"] and getattr(self, "live", False)):
             self.typed_since = True
         return actions
 
@@ -544,18 +544,18 @@ class KeyListener:
     def click(self):
         with self.lock:
             self.stop_on_release = False
-            actions = self.machine.click()
+            actions = self.machine.button()
         for a in actions:
             self.on_action(a)
 
     def reset(self):
         with self.lock:
-            self.machine.reset()
+            self.machine.clear()
             self.stop_on_release = False
 
     def set_key(self, vk):
         with self.lock:
-            self.vk, self.machine = vk, KeyMachine()
+            self.vk, self.machine = vk, KeyGestures()
             self.stop_on_release = False
             self._pair_active = False
         self._post_mouse()
@@ -958,7 +958,7 @@ def migrate_shortcut(shell_folder):
         raise FileExistsError("The Lekhani shortcut points to a different program")
 
 
-VERSION = "68"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
+VERSION = "69"  # raise with every update: a newer copy gets no answer from an older one, and so replaces it
 _NAME = "Local\\" + os.environ.get("BOLTYPE_NAME", "BolType")  # tests use their own name
 kernel32.CreateEventW.argtypes, kernel32.CreateEventW.restype = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR], w.HANDLE
 kernel32.SetEvent.argtypes = [w.HANDLE]

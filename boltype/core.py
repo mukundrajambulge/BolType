@@ -1,80 +1,15 @@
-"""Logic without any Windows or window code, so it can be tested: key gestures, cutting audio, tidying text."""
+"""Logic without any Windows or window code: silence, cutting long recordings, and tidying the text."""
 import re
 import unicodedata
 
 import numpy as np
 
-RATE = 16000
-
-
-class KeyMachine:
-    """hold key = record while held; double tap = hands-free until the next tap; Esc = discard;
-    key + any other key = it was a normal shortcut, so discard."""
-    TAP, GAP = 0.35, 0.7
-    ESC = 0x1B
-
-    def __init__(self):
-        self.state, self.down, self.since, self.last_tap = "idle", False, 0.0, None
-
-    def trigger(self, down, now):
-        if down == self.down:
-            return []
-        self.down = down
-        if self.state == "idle" and down:
-            double = self.last_tap is not None and now - self.last_tap < self.GAP
-            self.last_tap = None
-            self.state, self.since = ("locked" if double else "holding"), now
-            return ["begin", "lock"] if double else ["begin"]
-        if self.state == "holding" and not down:
-            self.state = "idle"
-            if now - self.since < self.TAP:
-                self.last_tap = now
-                return ["cancel"]
-            return ["finish"]
-        if self.state == "locked" and down:
-            self.state = "idle"
-            return ["finish"]
-        return []
-
-    def key(self, code, down):
-        if down and (self.state == "holding" or self.state == "locked" and code == self.ESC):
-            self.state = "idle"
-            return ["cancel"]
-        return []
-
-    def click(self):
-        self.last_tap = None
-        if self.state == "idle":
-            self.state = "locked"
-            return ["begin", "lock"]
-        self.state = "idle"
-        return ["finish"]
-
-    def reset(self):
-        self.state, self.last_tap = "idle", None
+from .own import RATE, gap_needed, loudness, replace_heard
 
 
 # ---- audio
 
-LIMIT, SEARCH, WINDOW = 10 * RATE, 4 * RATE, RATE // 10  # the big model drops words from longer stretches of fast speech
-
-
-def cut_point(x):
-    """Where to cut a talk so its first part can become text while you go on: in a pause of half a second after at least 5 s,
-    in a short pause of 0.2 s after 7 s, or else at the quietest 0.1 s in the last 4 s of a 10 s stretch. None: not yet."""
-    if len(x) >= 6 * RATE:
-        db = levels(x[:LIMIT])
-        quiet = db < np.percentile(db, 95) - 18
-        for start, n in ((50, 5), (70, 2)):  # tenths of a second
-            for i in range(start, len(db) - n + 1):
-                if quiet[i:i + n].all() and (n == 5 or len(db) >= 90):
-                    return int((i + n / 2) * WINDOW)
-    if len(x) < LIMIT:
-        return None
-    part = x[LIMIT - SEARCH:LIMIT].astype(np.float64)
-    c = np.concatenate([[0], np.cumsum(part * part)])
-    starts = np.arange(0, len(part) - WINDOW, RATE // 50)
-    return LIMIT - SEARCH + int(starts[np.argmin(c[starts + WINDOW] - c[starts])]) + WINDOW // 2
+WINDOW = RATE // 10  # loudness is measured in tenths of a second
 
 
 def cut_spoken(x):
@@ -87,7 +22,7 @@ def cut_long(x, least=15, most=28):
     In the first pause of half a second after 15 s, or else at the quietest 0.5 s before 28 s. None: not yet."""
     if len(x) < (least + 1) * RATE:
         return None
-    db = levels(x[:most * RATE])
+    db = loudness(x[:most * RATE])
     quiet = db < np.percentile(db, 95) - 18
     for i in range(least * 10, len(db) - 4):
         if quiet[i:i + 5].all():
@@ -120,22 +55,16 @@ def slower(x, factor=1.25):
 
 def too_fast(x, text):
     """More than 4 words per second of actual speech."""
-    db = levels(x)
+    db = loudness(x)
     seconds = float((db > np.percentile(db, 95) - 30).sum()) / 10
     return seconds > 1.5 and len(text.split()) / seconds > 4
-
-
-def levels(x):
-    """dB of every tenth of a second."""
-    n = len(x) // WINDOW
-    return 20 * np.log10(np.maximum(np.sqrt((x[:n * WINDOW].reshape(n, WINDOW).astype(np.float64) ** 2).mean(1)), 1e-6)) if n else np.array([-120.0])
 
 
 def is_silent(x):
     """Speech goes up and down, room noise stays level. A quiet microphone alone doesn't count as silence."""
     if len(x) < RATE // 4:
         return True
-    db = levels(x)
+    db = loudness(x)
     top = np.percentile(db, 95)
     return bool(top < -75 or (top < -40 and top - np.percentile(db, 10) < 8))
 
@@ -148,7 +77,7 @@ def empty_reason(audio, short=False):
     peak = np.max(np.abs(audio))
     if peak == 0:
         return "The microphone sends no sound"
-    if peak < 0.01 or len(audio) >= WINDOW and np.percentile(levels(audio), 95) < -48:
+    if peak < 0.01 or len(audio) >= WINDOW and np.percentile(loudness(audio), 95) < -48:
         return "I couldn't hear you. Speak a little closer"
     return "I heard sound but no words"
 
@@ -218,16 +147,6 @@ def to_roman(text):
 
 
 # ---- user's own words
-
-def apply_corrections(pairs, text):
-    """pairs: (heard, write). Whole words, any capitalisation, longer ones first."""
-    for heard, write in sorted(pairs, key=lambda p: -len(p[0])):
-        if heard.strip():
-            write = write.replace("\\n", "\n")  # so a short cue can write a whole block, such as an address
-            body = r"\s+".join(map(re.escape, heard.split()))
-            text = re.sub(rf"(?<![\w\u0900-\u097F]){body}(?![\w\u0900-\u097F])", lambda _: write, text, flags=re.I)
-    return text
-
 
 def sound_key(word):
     """Rough sound of a word in either script, so 'पुणे' and 'Pune' match."""
@@ -1016,7 +935,7 @@ def fit(text, before, after, keep=()):
                 and not any(name.strip() and key == name.split()[0].casefold().replace("’", "'") for name in keep):
             i = first.start(1)
             text = text[:i] + text[i].lower() + text[i + 1:]
-    if before and not before[-1].isspace() and before[-1] not in "([{\"'“‘-–—/@#" and not text[0].isspace() and text[0] not in ",.?!;:)]}।":
+    if gap_needed(before[-1:], text[0]):
         text = " " + text
     continues = right and (right[0].islower() or right[0] == "," or devanagari and "\u0904" <= right[0] <= "\u0963" and right[0].isalpha())
     tail = text.rstrip()
@@ -1044,4 +963,4 @@ def tidy(text, corrections=(), dictionary=(), roman=False, marks=True, clean=Tru
         fixed = claude_tokens(dictionary, text, roman)
         exclude = lambda start, end, *_: any(start < b and a < end for a, b, _, _ in fixed)
         deferred = {(a, b, name) for a, b, _, name in (*maybe_names(dictionary, text, exclude), *fixed)}
-    return apply_corrections(corrections, apply_dictionary(dictionary, text, deferred))
+    return replace_heard(corrections, apply_dictionary(dictionary, text, deferred))

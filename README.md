@@ -48,7 +48,7 @@ Hold **Right Ctrl**, speak English, Hindi, Marathi or a mix, let go: it is typed
 - **Insights:** words per day, speed and time saved. Open it from the side menu or **View Insights** on Home.
 - **What you said:** Copy and Correct are on each Home history row. Open **More** for Copy my exact words (when available), To notes and Delete.
 - **Look:** full-colour pages with a fan menu; Menu, Speak and Today stay on every page. Settings > Look changes the pill and the small dialogs. The window uses the browser engine that is part of Windows (WebView2) and opens no other page; without it the older window appears.
-- English grammar is fixed by Gemma 4 on your server, sentence by sentence while you are still talking; an answer that is more than a correction is thrown away. Marathi and Hindi stay as spoken.
+- English grammar is fixed by Gemma 4 on your server, sentence by sentence as you speak; an answer that is more than a correction is thrown away. Marathi and Hindi stay as spoken.
 - **Styles:** formal in email, casual in chats, your choice at work and elsewhere. The app or website in front decides; other apps can be assigned on the Style page.
 - **Write for me:** click where the text should go, press Ctrl+Alt+W, say what you need ("email to my professor that I am ill") and tap Right Ctrl.
 - Select text, press Ctrl+Alt+X, say what to change ("make this shorter", "मराठीत कर") and tap Right Ctrl.
@@ -59,7 +59,7 @@ There is no .exe because Smart App Control in Windows blocks programs without a 
 
 ## Where speech becomes text
 - **With `models/big/flex.gguf`** (847 MB): this PC writes accurate text by itself, dictations and meetings, without internet. The file is Indic-Transcribe-Flex by Bodhan AI / AI4Bharat, made smaller (weights as Q4_K). It keeps its own license, the Indic Open Model License v1.0, next to it. It isn't part of this repository.
-- **With `server.json`** next to `BolType.py`: sound goes over SSH to your own server while you are still talking (kept there in memory only), where a bigger model (Indic-Transcribe-Flex) writes the text.
+- **With `server.json`** next to `BolType.py`: sound goes over SSH to your own server as you speak (kept there in memory only), where a bigger model (Indic-Transcribe-Flex) writes the text.
   Nothing is stored there, no port is opened, and the worker ends when Lekhani hangs up (after the idle time in the settings). Format: `{"host": "ubuntu@1.2.3.4", "key": "C:/Users/me/.ssh/key"}`.
 - **Without it, or when the server can't be reached:** the two small Shruti models on this PC do it, offline.
 - To keep everything on this PC, choose "Only this laptop" in Settings, or delete `server.json` and restart Lekhani.
@@ -83,9 +83,6 @@ There is no .exe because Smart App Control in Windows blocks programs without a 
 Tests: `python tests/test_core.py`. 
 
 ## Credits and licence
-- Based on the behaviour and public source of [SayPill](https://github.com/universal-everything/saypill) for Mac.
-  Required Notice: Copyright 2026 Universal Everything GmbH (https://universaleverything.io).
-  Terms: [PolyForm Shield License 1.0.0](https://polyformproject.org/licenses/shield/1.0.0). Personal and workplace use is fine; offering a product that competes with SayPill, even a free one, is not.
 - Built with Indic-Transcribe-Flex from Bodhan AI / AI4Bharat (Indic Open Model License v1.0). Base model: Canary-1B-v2 by NVIDIA (CC-BY-4.0). Grammar and editing: Gemma 4 E2B by Google (Apache License 2.0) with [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). Run with [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp).
 - Speech models: [Shruti](https://huggingface.co/udgamlabs/Shruti-ONNX) Hindi and Marathi by Udgam Labs, Apache License 2.0, see `models/NOTICE`.
 

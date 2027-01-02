@@ -4,7 +4,8 @@ import time
 
 import numpy as np
 
-from .core import RATE, cut_point
+from .core import RATE
+from .own import VoiceMeter, split_at
 
 NO_MIC = "No working microphone"
 VIRTUAL = ("stereo mix", "sound mapper", "primary sound capture driver")
@@ -14,11 +15,11 @@ BLOCK = 800
 class Recorder:
     def __init__(self, on_level, clock=time.monotonic):
         self.parts, self.lock, self.on_level = [], threading.Lock(), on_level
-        self.clock, self.noise, self.name, self.stream = clock, -50.0, "", None
+        self.clock, self.meter, self.name, self.stream = clock, VoiceMeter(), "", None
         self.started = self.last_block = clock()
         self.signal = self.speech = self.inactive = False
         self.warm, self.failed = False, set()
-        self.quiet_frames, self.cut = 0, cut_point
+        self.quiet_frames, self.cut = 0, split_at
         self.fresh, self.heard, self.taken, self.place = None, 0, 0, (0, 0)  # for sending it while it is spoken, see remote.Upload
 
     def block(self, data, frames, when, status):
@@ -34,9 +35,7 @@ class Recorder:
             self.heard += len(x)
             if self.fresh is not None:
                 self.fresh.append(x)
-        if db > -90:
-            self.noise = max(-75, min(-38, db if db < self.noise else self.noise + 0.05))
-            self.on_level(max(0.0, min(1.0, (db - self.noise - 6) / 24)))
+        self.on_level(self.meter.feed(x))
 
     def warning(self, started=None):
         if not self.speech:

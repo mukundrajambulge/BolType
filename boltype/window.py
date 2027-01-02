@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QBoxLayout, QButtonGroup, QCheckBox
                                QPlainTextEdit, QProgressBar, QProxyStyle, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QStyle, QStyleOptionButton, QTabWidget, QVBoxLayout, QWidget)
 
 from . import drive, meeting, win
-from .core import levels
+from .own import loudness
 
 SPACE_4, SPACE_8, SPACE_12, SPACE_16, SPACE_24 = 4, 8, 12, 16, 24
 PAGE_MARGIN = SPACE_16
@@ -2011,7 +2011,7 @@ class Settings(SlideStack):
         data.box.addWidget(card(label("Backup", "head"), label("Saves your settings, dictionary, corrections, snippets, rewrites and app styles to a file. Does not include dictations, notes, meetings, server or Drive data.", "hint"), row(self.save_backup_button, self.load_backup_button, None)))
         info.box.addLayout(row(button("Show the guide", self.w.show_guide), None))
         about = (["Built with Indic-Transcribe-Flex from Bodhan AI / AI4Bharat (Indic Open Model License v1.0). Base model: Canary-1B-v2 by NVIDIA (CC-BY-4.0). Grammar, rewriting and summaries: Gemma 4 E2B by Google (Apache License 2.0), run by llama.cpp (MIT License)."] if getattr(c.engine, "links", (c.engine.remote,))[0] else [])
-        for credit in about + ["Speech models on this PC: Shruti Hindi and Shruti Marathi by Udgam Labs, built on Cactus Whistle (Apache License 2.0). The idea follows SayPill by Universal Everything GmbH (PolyForm Shield License 1.0.0)."]:
+        for credit in about + ["Speech models on this PC: Shruti Hindi and Shruti Marathi by Udgam Labs, built on Cactus Whistle (Apache License 2.0)."]:
             info.box.addWidget(label(credit, "hint"))
         for page in self.groups.values():
             page.box.addStretch()
@@ -2210,7 +2210,7 @@ class Settings(SlideStack):
     def _stop_test(self, r):
         try:
             self.c.inputs.close(r)
-            top = float(max(levels(r.take(True))))
+            top = float(max(loudness(r.take(True))))
         except Exception:
             top = None
         finally:
@@ -2520,7 +2520,7 @@ class Window(QWidget):
         if name == "theme":
             self.scheme()
         if name == "key":
-            self.c.handle("cancel"); self.c.keys.set_key(win.key_code(value))
+            self.c.handle("discard"); self.c.keys.set_key(win.key_code(value))
         if name == "shortcuts":
             self.c.keys.set_shortcuts(value)
         if name == "keep_history" and not value:

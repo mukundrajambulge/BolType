@@ -492,7 +492,7 @@ class FaceTests(unittest.TestCase):
         self.c.keys.click.assert_called_once()
         self.send_action({"do": "cancel"})
         self.c.keys.reset.assert_called_once()
-        self.c.handle.assert_called_once_with("cancel")
+        self.c.handle.assert_called_once_with("discard")
         self.send_action({"do": "copy", "text": "hello"})
         self.copy_mock.assert_called_with("hello")
         self.send_action({"do": "mode", "id": "hi"})

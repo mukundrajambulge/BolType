@@ -4,6 +4,7 @@ import tempfile, time
 import numpy as np
 from boltype import app as _app
 from boltype.core import *
+from boltype.own import KeyGestures, split_at
 
 _app.FOLDER = tempfile.mkdtemp()  # tests never write to the real logs
 
@@ -1045,20 +1046,20 @@ class MicrophoneTests(unittest.TestCase):
 
 class Keys(unittest.TestCase):
     def test_hold(self):
-        m = KeyMachine()
-        self.assertEqual(m.trigger(True, 0), ["begin"])
-        self.assertEqual(m.trigger(True, .2), [])  # key repeat
-        self.assertEqual(m.trigger(False, 1), ["finish"])
+        m = KeyGestures()
+        self.assertEqual(m.press(True, 0), ["start"])
+        self.assertEqual(m.press(True, .2), [])  # key repeat
+        self.assertEqual(m.press(False, 1), ["stop"])
     def test_double_tap(self):
-        m = KeyMachine()
-        m.trigger(True, 0); self.assertEqual(m.trigger(False, .1), ["cancel"])
-        self.assertEqual(m.trigger(True, .3), ["begin", "lock"]); self.assertEqual(m.trigger(False, .4), [])
-        self.assertEqual(m.key(65, True), [])  # typing while hands-free is fine
-        self.assertEqual(m.trigger(True, 5), ["finish"])
+        m = KeyGestures()
+        m.press(True, 0); self.assertEqual(m.press(False, .1), ["discard"])
+        self.assertEqual(m.press(True, .3), ["start", "keep"]); self.assertEqual(m.press(False, .4), [])
+        self.assertEqual(m.other_key(65, True), [])  # typing while hands-free is fine
+        self.assertEqual(m.press(True, 5), ["stop"])
     def test_shortcut_and_escape(self):
-        m = KeyMachine(); m.trigger(True, 0)
-        self.assertEqual(m.key(67, True), ["cancel"]); self.assertEqual(m.trigger(False, 1), [])
-        m.click(); self.assertEqual(m.key(0x1B, True), ["cancel"]); self.assertEqual(m.key(0x1B, True), [])
+        m = KeyGestures(); m.press(True, 0)
+        self.assertEqual(m.other_key(67, True), ["discard"]); self.assertEqual(m.press(False, 1), [])
+        m.button(); self.assertEqual(m.other_key(0x1B, True), ["discard"]); self.assertEqual(m.other_key(0x1B, True), [])
     def test_fluent(self):
         from boltype.core import fluent, join, scratched
         for said, want in (("Okay, uh, I think um it works", "Okay, I think it works"), ("मी अं उद्या येतो.", "मी उद्या येतो."), ("Um, send it", "send it"), ("I I think my my file", "I think my file"),
@@ -1367,24 +1368,24 @@ class Keys(unittest.TestCase):
         from boltype.core import to_roman
         self.assertEqual([to_roman(w) for w in "दिसतं दुसरं खरंच पंच असं मैं संत".split()], ["dista", "dusra", "kharach", "panch", "asa", "main", "sant"])
     def test_pause_cut(self):
-        from boltype.core import cut_point, RATE
+        from boltype.own import split_at, RATE
         import numpy as np
         rng = np.random.default_rng(1); talk = lambda s: (rng.normal(0, .1, int(s * RATE))).astype(np.float32); rest = lambda s: talk(s) * .01
-        n = cut_point(np.concatenate([talk(7), rest(1), talk(1)])); self.assertTrue(7 * RATE < n < 8 * RATE)
-        self.assertIsNone(cut_point(np.concatenate([talk(4), rest(.6), talk(4)]))); self.assertIsNone(cut_point(np.concatenate([talk(6), rest(.3), talk(3)])))
+        n = split_at(np.concatenate([talk(7), rest(1), talk(1)])); self.assertTrue(7 * RATE < n < 8 * RATE)
+        self.assertIsNone(split_at(np.concatenate([talk(4), rest(.6), talk(4)]))); self.assertIsNone(split_at(np.concatenate([talk(6), rest(.3), talk(3)])))
     def test_sides(self):
         from boltype.win import KeyListener, KEYS
         self.assertEqual([KeyListener.sided(0x11, 0x1D, 2), KeyListener.sided(0x11, 0x1D, 0), KeyListener.sided(0x12, 0x38, 2), KeyListener.sided(0x77, 0x42, 0)],
                          [KEYS["Right Ctrl"], 0xA2, KEYS["Right Alt"], KEYS["F8"]])
         self.assertNotIn("Right Shift", KEYS)  # holding it for 8 seconds turns on Filter Keys, which makes keyboards seem dead
     def test_click(self):
-        m = KeyMachine(); self.assertEqual(m.click(), ["begin", "lock"]); self.assertEqual(m.click(), ["finish"])
+        m = KeyGestures(); self.assertEqual(m.button(), ["start", "keep"]); self.assertEqual(m.button(), ["stop"])
 
 
 class Audio(unittest.TestCase):
     def test_cut_at_pause(self):
         x = np.random.default_rng(0).normal(0, .1, 20 * RATE).astype(np.float32); x[9 * RATE:9 * RATE + 4000] = 0
-        self.assertTrue(9 * RATE <= cut_point(x) <= 9 * RATE + 4000); self.assertIsNone(cut_point(x[:6 * RATE]))
+        self.assertTrue(9 * RATE <= split_at(x) <= 9 * RATE + 4000); self.assertIsNone(split_at(x[:6 * RATE]))
     def test_silence(self):
         self.assertTrue(is_silent(np.zeros(RATE))); self.assertFalse(is_silent(np.full(RATE, .1)))
         noise = np.random.default_rng(1).normal(0, .001, 3 * RATE)
@@ -1524,7 +1525,7 @@ class Text(unittest.TestCase):
         self.assertEqual(data, before)
     def test_words(self):
         import time
-        self.assertEqual(apply_corrections([("git hub", "GitHub")], "open Git Hub now"), "open GitHub now")
+        self.assertEqual(replace_heard([("git hub", "GitHub")], "open Git Hub now"), "open GitHub now")
         self.assertEqual(apply_dictionary(["Pune"], "मी पुणे ला जातो"), "मी Pune ला जातो")
         self.assertEqual(apply_dictionary(["Kubernetes"], "use kubernetis here"), "use Kubernetes here")
         self.assertEqual(apply_dictionary(["Claude"], "the cloud is big"), "the cloud is big")
@@ -1944,7 +1945,7 @@ class DictationFeatures(unittest.TestCase):
         def replay(events, trigger=ctrl, shortcut="Ctrl+Alt+L"):
             actions = []
             k = win.KeyListener.__new__(win.KeyListener)
-            k.vk, k.on_action, k.machine, k.lock = trigger, actions.append, KeyMachine(), RLock()
+            k.vk, k.on_action, k.machine, k.lock = trigger, actions.append, KeyGestures(), RLock()
             k.mods, k.language_key = set(), win.parse_shortcut(shortcut)
             k.held_mods, k._capture, k._ignore_until_up, k._pair_active = set(), None, set(), False
             k.language_down, k.stop_on_release, k.typed_since = None, False, False
@@ -1953,28 +1954,28 @@ class DictationFeatures(unittest.TestCase):
                     k.hotkey(vk) if down is None else k.handle(vk, down)
             return actions
 
-        self.assertEqual(replay([(0, ctrl, True), (1, ctrl, False)]), ["begin", "finish"])
-        self.assertEqual(replay([(0, ctrl, True), (.38, ctrl, False)]), ["begin", "finish_short"])
+        self.assertEqual(replay([(0, ctrl, True), (1, ctrl, False)]), ["start", "stop"])
+        self.assertEqual(replay([(0, ctrl, True), (.38, ctrl, False)]), ["start", "stop_short"])
         self.assertEqual(replay([(0, ctrl, True), (.1, ctrl, False), (.2, ctrl, True), (.3, ctrl, False),
-                                 (2, ctrl, True), (2.1, ctrl, False)]), ["begin", "tap", "begin", "lock", "finish"])
-        self.assertEqual(replay([(0, ctrl, True), (.1, c, True), (.2, c, False), (.3, ctrl, False)]), ["begin", "cancel"])
+                                 (2, ctrl, True), (2.1, ctrl, False)]), ["start", "tap", "start", "keep", "stop"])
+        self.assertEqual(replay([(0, ctrl, True), (.1, c, True), (.2, c, False), (.3, ctrl, False)]), ["start", "discard"])
         self.assertEqual(replay([(0, left_ctrl, True), (.1, alt, True), (.2, z, True),
                                  (.2, win.HOTKEYS["again"], None), (.3, z, False), (.4, alt, False), (.5, left_ctrl, False)]), ["again"])
         change = [(0, ctrl, True), (.2, alt, True), (.3, l, True), (.3, win.HOTKEYS["language"], None),
                   (.4, l, True), (.5, l, False), (.6, alt, False), (1, ctrl, False)]
-        self.assertEqual(replay(change), ["begin", "language", "finish"])
-        self.assertEqual(replay(change, shortcut=""), ["begin", "cancel"])
+        self.assertEqual(replay(change), ["start", "language", "stop"])
+        self.assertEqual(replay(change, shortcut=""), ["start", "discard"])
         self.assertEqual(replay([(0, ctrl, True), (.1, ctrl, False), (.2, ctrl, True), (.3, ctrl, False),
                                  (1, ctrl, True), (1.1, alt, True), (1.2, l, True), (1.3, l, False),
                                  (1.4, alt, False), (1.5, ctrl, False), (2, ctrl, True), (2.1, ctrl, False)]),
-                         ["begin", "tap", "begin", "lock", "language", "finish"])
+                         ["start", "tap", "start", "keep", "language", "stop"])
         german = [(0, ctrl, True), (.1, left_ctrl, True), (.2, altgr, True), (.3, l, True),
                   (.3, win.HOTKEYS["language"], None), (.4, l, False), (.5, altgr, False), (.6, left_ctrl, False), (1, ctrl, False)]
-        self.assertEqual(replay(german), ["begin", "finish"])
-        self.assertEqual(replay(german, shortcut=""), ["begin", "finish"])
+        self.assertEqual(replay(german), ["start", "stop"])
+        self.assertEqual(replay(german, shortcut=""), ["start", "stop"])
         self.assertEqual(replay([(0, f8, True), (.1, left_ctrl, True), (.2, shift, True), (.3, l, True),
                                  (.4, l, False), (.5, shift, False), (.6, left_ctrl, False), (1, f8, False)],
-                                trigger=f8, shortcut="Ctrl+Shift+L"), ["begin", "language", "finish"])
+                                trigger=f8, shortcut="Ctrl+Shift+L"), ["start", "language", "stop"])
 
     def test_cancel_is_silent_and_keeps_no_cancelled_audio(self):
         from types import SimpleNamespace
@@ -1982,7 +1983,7 @@ class DictationFeatures(unittest.TestCase):
         from boltype.app import Controller
         s = {"recorder": Mock()}
         c = SimpleNamespace(session=s, _end=Mock(return_value=s), set=Mock(), _keep_recording=Mock(), show=Mock())
-        Controller.handle(c, "cancel")
+        Controller.handle(c, "discard")
         self.assertTrue(s["cancelled"])
         c._end.assert_called_once_with()
         c.set.assert_called_once_with("idle")

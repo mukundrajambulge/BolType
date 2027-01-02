@@ -9,7 +9,8 @@ import time
 
 import numpy as np
 
-from .core import RATE, cut_point
+from .core import RATE
+from .own import split_at
 
 FILE = "flex.gguf"
 # see server/worker.py: which style the model writes. Mixed: digits, English words in English letters.
@@ -51,7 +52,7 @@ class Big:
             self.session = self.model.session(n_threads=self.threads)
 
     def warm(self):
-        """Loads it while you are still talking."""
+        """Loads it early, so nobody waits for it."""
         try:
             with self.lock:
                 self._load()
@@ -81,7 +82,7 @@ class Big:
                     break
             self.used = time.time()
         if (text is None or lost(text)) and len(wav) > 12 * RATE:  # a long piece can make it say the same again and again: then in shorter ones
-            n = cut_point(wav) or len(wav) // 2
+            n = split_at(wav) or len(wav) // 2
             parts = [self.transcribe(part, language, lost) for part in (wav[:n], wav[n:])]
             text = " ".join(t for t in parts if t and not lost(t)) or text
         return text

@@ -26,7 +26,8 @@ from .context import Context
 from .myvoice import MyVoice
 from .quiet import Quiet
 from .drive import Drive, Problem, day_page, notes_page, page
-from .core import enter_said, RATE, apply_corrections, code_words, cut_long, cut_point, cut_spoken, empty_reason, fit, for_chat, join, paragraphs, tidy, to_roman
+from .core import enter_said, RATE, code_words, cut_long, cut_spoken, empty_reason, fit, for_chat, join, paragraphs, tidy, to_roman
+from .own import replace_heard, split_at
 from .engine import Engine
 from .learn import Learner, fixes, judge
 from .live import Live
@@ -496,12 +497,12 @@ class Controller(QObject):
     def handle(self, action):
         if action in win.SHORTCUTS and isinstance(QApplication.focusWidget(), QKeySequenceEdit):
             return  # the user is choosing a shortcut
-        if action == "begin":
+        if action == "start":
             self.begin()
-        elif action == "lock" and self.session:
+        elif action == "keep" and self.session:
             self.set("free", self.note)
-        elif action in ("finish", "finish_short"):
-            if action == "finish_short" and self.session:
+        elif action in ("stop", "stop_short"):
+            if action == "stop_short" and self.session:
                 self.session["short"] = True
             self.finish()
         elif action == "edit":
@@ -523,7 +524,7 @@ class Controller(QObject):
                 self.worker.submit(self._again, last["text"])
         elif action == "shortcuts":
             self.changed.emit()
-        elif action in ("cancel", "tap") and self.session:
+        elif action in ("discard", "tap") and self.session:
             self.session.update(cancelled=True, tap=action == "tap")
             s = self._end()
             self.set("idle")
@@ -605,7 +606,7 @@ class Controller(QObject):
                     self.engine.warm_editor()
                 except Exception as e:
                     log(e)
-            cut = cut_long if self._strong() else cut_point  # all of it is there already: long pieces are understood best
+            cut = cut_long if self._strong() else split_at  # all of it is there already: long pieces are understood best
             while (n := cut(audio)) is not None:
                 self._piece(s, audio[:n])
                 audio = audio[n:]
@@ -636,7 +637,7 @@ class Controller(QObject):
             s = {"mode": job["mode"], "language": None, "texts": [], "cancelled": False, "edit": None,
                  "retry": True, "again_job": job, "short": False, "audio": audio, "profile": {}}
             rest = audio
-            cut = cut_long if self._strong() else cut_point
+            cut = cut_long if self._strong() else split_at
             while (n := cut(rest)) is not None:
                 self._piece(s, rest[:n])
                 rest = rest[n:]
@@ -765,7 +766,7 @@ class Controller(QObject):
             if remote:
                 r.fresh = []
                 s["upload"] = Upload(remote, r, lambda: self.engine.remote is remote and not s["cancelled"])
-            r.cut = cut_spoken if not remote and self._strong() else cut_point
+            r.cut = cut_spoken if not remote and self._strong() else split_at
             if ready and ready[0] == chosen and (not chosen or chosen == r.name):
                 try:
                     started = self.inputs.start(r)
@@ -840,7 +841,7 @@ class Controller(QObject):
                 self.session["context"] = self.context.look(scan)
         except Exception as e:
             log(e)
-        self.worker.submit(self.engine.prepare, self.store["mode"], bool(editing) or self.store["grammar"] or self._guessing_names())  # loads while you are still talking
+        self.worker.submit(self.engine.prepare, self.store["mode"], bool(editing) or self.store["grammar"] or self._guessing_names())  # so that it is ready when the sound comes
         if self.store["live"] and not editing and not self.meeting_starting and not (self.meeting and self.meeting.state == "listening"):
             try:
                 self._start_live(s)
@@ -955,7 +956,7 @@ class Controller(QObject):
             self.finish()
 
     def _language(self, s, audio):
-        """Finds out the language while you are still talking, so the text comes sooner."""
+        """Asks for the language early; the text needs it later."""
         try:
             language = None if s["cancelled"] or self.engine.silent(audio) else self.engine.language(audio)
             s["language"] = language if s["mode"] == "auto" else None
@@ -1022,7 +1023,7 @@ class Controller(QObject):
             s["live"].safe()  # while the mouse is still where it was clicked: the pill, or elsewhere
         self.set("working", s.get("mic_problem", ""))
         self._sound("end")
-        QTimer.singleShot(200, lambda: self._finish(s))  # people let go of the key on the last syllable
+        QTimer.singleShot(200, lambda: self._finish(s))  # catches the end of the last word
 
     def _finish(self, s):
         if self.session is s:
@@ -1129,7 +1130,7 @@ class Controller(QObject):
                 text = code_words(text, idents)
             if d["paragraphs"] and (window or retry) and program not in win.TERMINALS and program not in win.EDITORS and kind != "chat":
                 text = paragraphs(text)
-            text = apply_corrections([[a, b.replace("\n", "\\n")] for a, b in d["snippets"]], text)
+            text = replace_heard([[a, b.replace("\n", "\\n")] for a, b in d["snippets"]], text)
             if retry:
                 text = for_chat(text, style) if text else ""
                 reason = "" if text else empty_reason(s["audio"], s["short"])
@@ -1721,7 +1722,7 @@ def catch_up_all(self, s, seconds=3):
 
 
 def grammar_early(self, s):
-    """Has the finished sentences corrected while you are still talking."""
+    """Sends each finished sentence to the grammar model at once."""
     try:
         d, editor = self.store.data, getattr(self.engine, "editor", None)
         if not d["grammar"] or not editor or s["edit"] or re.search(r"[\u0900-\u097F]", "".join(s["texts"])):
@@ -1759,7 +1760,7 @@ def note_dictation(c, s, live, problem):
 
 
 class Pill(QWidget):
-    """Floats at the bottom of the screen and never takes the cursor away from the app you are writing in."""
+    """The small button on the screen. It never gets the keyboard focus."""
 
     IDLE_SIZE = (38.0, 10.0)
     FADE_TIME = .16
@@ -2116,7 +2117,7 @@ class Pill(QWidget):
         elif self.c.phase == "note":
             self.c.set("idle")
         elif self.c.phase == "free" and self.hits_cancel(e.position()):
-            self.c.keys.reset(); self.c.handle("cancel")
+            self.c.keys.reset(); self.c.handle("discard")
         elif self.c.phase in ("idle", "free"):
             self.c.keys.click()
 

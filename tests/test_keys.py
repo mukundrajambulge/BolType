@@ -87,14 +87,14 @@ class PairTests(unittest.TestCase):
         with patch.object(win.time, "monotonic", side_effect=[10.0, 11.0]):
             listener.handle(0xA3, True)   # Right Ctrl
             listener.handle(0x5C, True)   # Right Win
-            self.assertEqual(actions, ["begin"])
+            self.assertEqual(actions, ["start"])
             listener.handle(0xA2, True)   # Left Ctrl added while held: no extra trigger
-            self.assertEqual(actions, ["begin"])
+            self.assertEqual(actions, ["start"])
             listener.handle(0x5C, False)  # Release Win -> finish
-            self.assertEqual(actions, ["begin", "finish"])
+            self.assertEqual(actions, ["start", "stop"])
             listener.handle(0xA3, False)
             listener.handle(0xA2, False)
-            self.assertEqual(actions, ["begin", "finish"])
+            self.assertEqual(actions, ["start", "stop"])
 
     def test_double_tap_locks_and_stops(self):
         listener, actions = _make_listener(win.key_code("Ctrl+Shift"))
@@ -104,18 +104,18 @@ class PairTests(unittest.TestCase):
             listener.handle(0xA0, True)
             listener.handle(0xA0, False)
             listener.handle(0xA2, False)
-            self.assertEqual(actions, ["begin", "tap"])
+            self.assertEqual(actions, ["start", "tap"])
             listener.handle(0xA1, True)
             listener.handle(0xA3, True)
             listener.handle(0xA3, False)
             listener.handle(0xA1, False)
-            self.assertEqual(actions, ["begin", "tap", "begin", "lock"])
+            self.assertEqual(actions, ["start", "tap", "start", "keep"])
             listener.handle(0xA2, True)   # single modifier while locked does nothing
-            self.assertEqual(actions, ["begin", "tap", "begin", "lock"])
+            self.assertEqual(actions, ["start", "tap", "start", "keep"])
             listener.handle(0xA0, True)
             listener.handle(0xA0, False)
             listener.handle(0xA2, False)
-            self.assertEqual(actions, ["begin", "tap", "begin", "lock", "finish"])
+            self.assertEqual(actions, ["start", "tap", "start", "keep", "stop"])
 
     def test_other_key_cancels_while_held(self):
         listener, actions = _make_listener(win.key_code("Ctrl+Win"))
@@ -123,10 +123,10 @@ class PairTests(unittest.TestCase):
             listener.handle(0xA2, True)
             listener.handle(0x5B, True)
             listener.handle(0x41, True)  # 'A'
-            self.assertEqual(actions, ["begin", "cancel"])
+            self.assertEqual(actions, ["start", "discard"])
             listener.handle(0x5B, False)
             listener.handle(0xA2, False)
-            self.assertEqual(actions, ["begin", "cancel"])
+            self.assertEqual(actions, ["start", "discard"])
 
 
 class MouseTests(unittest.TestCase):
@@ -151,7 +151,7 @@ class MouseTests(unittest.TestCase):
             self.assertEqual(actions, [])
             feed(win.RAWMOUSE(type=0, size=48, device=99, button_flags=0x10))
             feed(win.RAWMOUSE(type=0, size=48, device=99, button_flags=0x20))
-            self.assertEqual(actions, ["begin", "finish"])
+            self.assertEqual(actions, ["start", "stop"])
 
         self.assertEqual(listener.mouse_events(0x40, 1), [(5, True)])
         self.assertEqual(listener.mouse_events(0x80, 1), [(5, False)])
@@ -242,7 +242,7 @@ class CaptureTests(unittest.TestCase):
         listener.handle(4, False)  # release ignored
         self.assertEqual(actions, [])
         listener.handle(4, True)   # next press starts dictation
-        self.assertEqual(actions, ["begin"])
+        self.assertEqual(actions, ["start"])
 
     def test_esc_and_stop_and_called_once(self):
         listener, actions = _make_listener(0xA3)
