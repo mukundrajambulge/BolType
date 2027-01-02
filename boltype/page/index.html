@@ -9,756 +9,941 @@
 </head>
 <body>
   <div id="app">
-    <main id="pages">
-      <!-- 1. HOME (warm paper) -->
-      <section id="page-home" class="page active" data-page="0" aria-label="Home">
-        <div class="home-top">
-          <div class="home-brand-row">
-            <span class="home-brand">Lekhani</span>
-            <span id="homeVersion" class="hint-tag tabular-nums" hidden></span>
-            <button id="btnUpdateHome" class="act-btn orange-solid compact" type="button" hidden>Update ready</button>
-          </div>
-          <div id="homeModes" class="mode-strip" role="radiogroup" aria-label="Language mode"></div>
+    <!-- Persistent header on every page -->
+    <header id="appHeader" class="app-header">
+      <div class="app-header-inner">
+        <div class="brand-group">
+          <button id="btnBrandHome" class="brand-btn" type="button" aria-label="Go to Home">
+            <span class="brand-deva">लेखणी</span>
+            <span class="brand-latin">Lekhani</span>
+          </button>
+          <span id="homeVersion" class="quiet-tag tabular-nums" hidden></span>
+          <button id="btnUpdateHome" class="btn btn-main btn-sm" type="button" hidden>Update ready</button>
         </div>
+        <div id="homeModes" class="segmented" role="radiogroup" aria-label="Language mode"></div>
+      </div>
+    </header>
 
-        <p id="homePlace" class="home-place" aria-live="polite"></p>
-
-        <div class="home-stage">
-          <canvas id="inkLineCanvas" width="680" height="82" aria-hidden="true"></canvas>
+    <main id="pages">
+      <!-- 1. HOME -->
+      <section id="page-home" class="page active" data-page="0" aria-label="Home">
+        <div class="page-inner home-inner">
+          <p id="homePlace" class="home-place" aria-live="polite"></p>
 
           <div id="homeEmpty" class="empty-state" hidden>
             <p id="homeEmptyText" class="empty-sentence"></p>
-            <button id="btnHomeEmpty" class="act-btn solid" type="button">Speak</button>
+            <button id="btnHomeEmpty" class="btn btn-main" type="button">Speak</button>
           </div>
 
           <div id="homeEntryWrap" class="home-entry-wrap">
             <div id="homeEntryMeta" class="entry-meta tabular-nums"></div>
-            <div class="home-sentence-scroll">
-              <h1 id="homeSentence" class="home-sentence"></h1>
-            </div>
+            <h1 id="homeSentence" class="home-sentence"></h1>
             <p id="homeSoundNote" class="hint-text entry-sound-note" hidden>Written by this laptop. Try again asks your server for a better text.</p>
 
-            <div class="home-bottom-controls">
+            <!-- Action row OR Correct / Edit / Retry bar in the same fixed slot -->
+            <div class="home-controls-slot">
+              <div id="homeActionRow" class="btn-row">
+                <button id="btnCopy" class="btn btn-main" type="button">Copy</button>
+                <button id="btnCorrect" class="btn btn-normal" type="button">Correct</button>
+                <button id="btnTryAgain" class="btn btn-normal" type="button" hidden>Try again</button>
+                <button id="btnToNotes" class="btn btn-normal" type="button">To notes</button>
+                <button id="btnHomeDelete" class="btn btn-quiet btn-danger" type="button">Delete</button>
+                <button id="btnHomeUndo" class="btn btn-soft" type="button" hidden>Undo delete</button>
+                <div class="more-wrap" id="homeMoreWrap">
+                  <button id="btnHomeMore" class="btn btn-quiet" type="button" aria-expanded="false" aria-haspopup="menu" aria-controls="homeMoreMenu" hidden>
+                    <span>More</span>
+                    <svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                  </button>
+                  <div id="homeMoreMenu" class="more-menu" role="menu" aria-label="More dictation actions" hidden>
+                    <button id="btnCopyExact" class="more-item" role="menuitem" type="button" hidden>Copy my exact words</button>
+                    <div id="homeMoreSep" class="more-sep" role="separator" hidden></div>
+                    <div id="homeMoreLangs" class="more-langs"></div>
+                  </div>
+                </div>
+              </div>
+
               <div id="correctBar" class="inline-bar" hidden>
-                <span class="bar-hint">Click a wrong word to replace it, or edit the full sentence:</span>
-                <input id="correctInput" class="field-input" type="text" aria-label="Right word" placeholder="Type right word…">
-                <button id="btnApplyCorrect" class="act-btn solid" type="button">Replace word</button>
-                <button id="btnFullEditToggle" class="act-btn" type="button">Edit full text</button>
-                <button id="btnDoneCorrect" class="act-btn" type="button">Done</button>
+                <span class="bar-hint">Click a word above to replace it.</span>
+                <input id="correctInput" class="field-input correct-input" type="text" aria-label="Right word" placeholder="Type right word…">
+                <button id="btnApplyCorrect" class="btn btn-main" type="button">Replace word</button>
+                <button id="btnFullEditToggle" class="btn btn-normal" type="button">Edit full text</button>
+                <button id="btnDoneCorrect" class="btn btn-normal" type="button">Done</button>
               </div>
 
               <div id="homeFullEditBar" class="inline-col" hidden>
                 <textarea id="homeFullEditInput" class="field-textarea" rows="3" aria-label="Edit dictation text"></textarea>
                 <div class="btn-row">
-                  <button id="btnSaveFullEdit" class="act-btn solid" type="button">Save</button>
-                  <button id="btnCancelFullEdit" class="act-btn" type="button">Cancel</button>
+                  <button id="btnSaveFullEdit" class="btn btn-main" type="button">Save</button>
+                  <button id="btnCancelFullEdit" class="btn btn-normal" type="button">Cancel</button>
                 </div>
               </div>
 
               <div id="homeRetryBar" class="inline-bar" hidden>
                 <span class="bar-hint">Try again in:</span>
                 <div id="homeRetryChoices" class="btn-row"></div>
-                <button id="btnCloseHomeRetry" class="act-btn compact" type="button">Close</button>
+                <button id="btnCloseHomeRetry" class="btn btn-normal" type="button">Close</button>
               </div>
+            </div>
 
-              <div class="btn-row">
-                <button id="btnCopy" class="act-btn solid" type="button">Copy</button>
-                <button id="btnCopyExact" class="act-btn" type="button" hidden>Copy my exact words</button>
-                <button id="btnCorrect" class="act-btn" type="button">Correct</button>
-                <button id="btnTryAgain" class="act-btn" type="button" hidden>Try again</button>
-                <button id="btnToNotes" class="act-btn" type="button">To notes</button>
-                <button id="btnHomeDelete" class="act-btn" type="button">Delete</button>
-                <button id="btnHomeUndo" class="act-btn orange-solid" type="button" hidden>Undo delete</button>
+            <p id="homeStatus" class="status-line" role="status" aria-live="polite"></p>
+          </div>
+
+          <!-- Three dictations before the latest -->
+          <div id="homeEarlierWrap" class="home-earlier-wrap" hidden>
+            <ul id="homeEarlierList" class="entry-list"></ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. TODAY -->
+      <section id="page-today" class="page" data-page="1" aria-label="Today">
+        <div class="page-inner">
+          <div class="page-head">
+            <div class="page-title-group">
+              <h1 id="todayHeading" class="page-title">Today</h1>
+              <span id="todayDateLabel" class="quiet-text"></span>
+            </div>
+            <div class="toolbar-row">
+              <div class="day-nav">
+                <button id="btnDayOlder" class="btn btn-quiet" type="button" aria-label="Older day">
+                  <svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+                  <span>Older</span>
+                </button>
+                <select id="todayDaySelect" class="field-select" aria-label="Choose day"></select>
+                <button id="btnDayNewer" class="btn btn-quiet" type="button" aria-label="Newer day">
+                  <span>Newer</span>
+                  <svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+                </button>
               </div>
-              <p id="homeStatus" class="home-status" role="status" aria-live="polite"></p>
+              <div class="search-wrap">
+                <svg class="icon search-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                <input id="todaySearch" class="field-search" type="search" aria-label="Search all days" placeholder="Search all days">
+              </div>
+              <button id="btnTodayViewMode" class="btn btn-quiet" type="button">Focus</button>
+              <button id="btnTodayUndo" class="btn btn-soft" type="button" hidden>Undo delete</button>
+            </div>
+          </div>
+
+          <div id="todayEmpty" class="empty-state" hidden>
+            <p id="todayEmptyText" class="empty-sentence"></p>
+            <button id="btnTodayEmpty" class="btn btn-main" type="button">Speak</button>
+          </div>
+
+          <!-- Default list view with expandable rows -->
+          <div id="todayListStage" class="today-list-stage">
+            <div id="todayListSummary" class="hint-text"></div>
+            <div id="todayListItems" class="today-list"></div>
+            <div class="list-more-row">
+              <button id="btnTodayShowMore" class="btn btn-normal" type="button" hidden>Show more</button>
+            </div>
+          </div>
+
+          <!-- Single-entry focus view (no clock canvas) -->
+          <div id="todayClockStage" class="today-focus-stage" hidden>
+            <div class="today-detail">
+              <div id="todaySelectedTime" class="entry-meta tabular-nums"></div>
+              <h2 id="todaySelectedText" class="focus-sentence"></h2>
+              <p id="todaySoundNote" class="hint-text entry-sound-note" hidden>Written by this laptop. Try again asks your server for a better text.</p>
+
+              <div class="today-bottom-controls">
+                <div id="todayCorrectRow" class="inline-col" hidden>
+                  <textarea id="todayCorrectInput" class="field-textarea" rows="3" aria-label="Correct dictation text"></textarea>
+                  <div class="btn-row">
+                    <button id="btnTodaySaveCorrect" class="btn btn-main" type="button">Save</button>
+                    <button id="btnTodayCancelCorrect" class="btn btn-normal" type="button">Cancel</button>
+                  </div>
+                </div>
+
+                <div id="todayRetryBar" class="inline-bar" hidden>
+                  <span class="bar-hint">Try again in:</span>
+                  <div id="todayRetryChoices" class="btn-row"></div>
+                  <button id="btnCloseTodayRetry" class="btn btn-normal" type="button">Close</button>
+                </div>
+
+                <div class="btn-row">
+                  <button id="btnTodayCopy" class="btn btn-main" type="button">Copy</button>
+                  <button id="btnTodayCopyExact" class="btn btn-normal" type="button" hidden>Copy my exact words</button>
+                  <button id="btnTodayCorrect" class="btn btn-normal" type="button">Correct</button>
+                  <button id="btnTodayTryAgain" class="btn btn-normal" type="button" hidden>Try again</button>
+                  <button id="btnTodayToNotes" class="btn btn-normal" type="button">To notes</button>
+                  <button id="btnTodayDelete" class="btn btn-quiet btn-danger" type="button">Delete</button>
+                </div>
+
+                <p id="todayStatus" class="status-line" role="status" aria-live="polite"></p>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- 2. TODAY (deep blue — Day clock + all days + search) -->
-      <section id="page-today" class="page" data-page="1" aria-label="Today">
-        <div class="today-head">
-          <div class="today-title-group">
-            <h1 id="todayHeading" class="huge-title title-medium">Today</h1>
-            <div class="day-nav">
-              <button id="btnDayOlder" class="act-btn compact" type="button" aria-label="Older day">Older</button>
-              <select id="todayDaySelect" class="field-select dark-select" aria-label="Choose day"></select>
-              <button id="btnDayNewer" class="act-btn compact" type="button" aria-label="Newer day">Newer</button>
+      <!-- 3. MEETINGS -->
+      <section id="page-meetings" class="page" data-page="2" aria-label="Meetings">
+        <div class="page-inner">
+          <!-- Overview -->
+          <div id="meetingsOverview" class="meetings-view active">
+            <div class="page-head">
+              <h1 class="page-title">Meetings</h1>
+              <div class="toolbar-row">
+                <button id="btnMeetingOptions" class="btn btn-quiet" type="button" aria-expanded="false" aria-controls="meetingOptionsPanel">
+                  <svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="var(--page)"/><circle cx="16" cy="12" r="2" fill="var(--page)"/><circle cx="10" cy="18" r="2" fill="var(--page)"/></svg>
+                  <span>Options</span>
+                </button>
+                <button id="btnStartMeeting" class="btn btn-main" type="button">
+                  <svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>
+                  <span>Start notes</span>
+                </button>
+              </div>
             </div>
-          </div>
-          <div class="btn-row">
-            <input id="todaySearch" class="field-search dark-input" type="search" aria-label="Search all days" placeholder="Search all days…">
-            <button id="btnTodayViewMode" class="act-btn compact" type="button">List</button>
-            <button id="btnTodayUndo" class="act-btn orange-solid compact" type="button" hidden>Undo delete</button>
-          </div>
-        </div>
 
-        <div id="todayEmpty" class="empty-state dark-empty" hidden>
-          <p id="todayEmptyText" class="empty-sentence"></p>
-          <button id="btnTodayEmpty" class="act-btn solid" type="button">Speak</button>
-        </div>
+            <p class="hint-text meetings-privacy-hint">Only text is saved, never the sound. Tell others you are taking notes.</p>
 
-        <!-- Clock view -->
-        <div id="todayClockStage" class="today-stage">
-          <canvas id="dayClockCanvas" width="720" height="720" role="img" aria-label="Day clock of dictations" title="Drag, scroll, or click a burst"></canvas>
-
-          <div class="today-detail">
-            <div id="todaySelectedTime" class="tabular-nums today-time"></div>
-            <div class="today-sentence-scroll">
-              <h2 id="todaySelectedText" class="today-sentence"></h2>
+            <div id="meetingRecordingBanner" class="surface-card banner-row" hidden>
+              <span id="meetingBannerText" class="banner-text"></span>
+              <button id="btnReturnLiveMeeting" class="btn btn-main" type="button">Open live meeting</button>
             </div>
-            <p id="todaySoundNote" class="hint-text on-dark entry-sound-note" hidden>Written by this laptop. Try again asks your server for a better text.</p>
 
-            <div class="today-bottom-controls">
-              <div id="todayCorrectRow" class="inline-col" hidden>
-                <textarea id="todayCorrectInput" class="field-textarea light-box" rows="3" aria-label="Correct dictation text"></textarea>
+            <div id="meetingOptionsPanel" class="surface-card options-panel" hidden>
+              <div class="option-row">
+                <span class="option-label">Write down PC sound</span>
+                <button id="optMeetingPc" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Write down PC sound"><span class="lk-switch-thumb"></span></button>
+              </div>
+              <div class="option-row">
+                <div class="option-label-group">
+                  <span class="option-label">Know my voice</span>
+                  <p id="optVoiceStatus" class="hint-text" hidden></p>
+                </div>
                 <div class="btn-row">
-                  <button id="btnTodaySaveCorrect" class="act-btn orange-solid" type="button">Save</button>
-                  <button id="btnTodayCancelCorrect" class="act-btn" type="button">Cancel</button>
+                  <button id="btnForgetVoice" class="btn btn-quiet btn-danger" type="button" hidden>Delete my voice</button>
+                  <button id="optLearnVoice" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Know my voice"><span class="lk-switch-thumb"></span></button>
                 </div>
               </div>
-
-              <div id="todayRetryBar" class="inline-bar" hidden>
-                <span class="bar-hint on-dark">Try again in:</span>
-                <div id="todayRetryChoices" class="btn-row"></div>
-                <button id="btnCloseTodayRetry" class="act-btn compact" type="button">Close</button>
-              </div>
-
-              <div class="btn-row">
-                <button id="btnTodayCopy" class="act-btn solid" type="button">Copy</button>
-                <button id="btnTodayCopyExact" class="act-btn" type="button" hidden>Copy my exact words</button>
-                <button id="btnTodayCorrect" class="act-btn" type="button">Correct</button>
-                <button id="btnTodayTryAgain" class="act-btn" type="button" hidden>Try again</button>
-                <button id="btnTodayToNotes" class="act-btn" type="button">To notes</button>
-                <button id="btnTodayDelete" class="act-btn" type="button">Delete</button>
-              </div>
-
-              <p id="todayStatus" class="status-line on-dark" role="status" aria-live="polite"></p>
-            </div>
-          </div>
-        </div>
-
-        <!-- List / search-all-days view (incremental rendering for 400+ entries) -->
-        <div id="todayListStage" class="today-list-stage" hidden>
-          <div id="todayListSummary" class="hint-text on-dark"></div>
-          <div id="todayListItems" class="history-list"></div>
-          <div class="btn-row list-more-row">
-            <button id="btnTodayShowMore" class="act-btn" type="button" hidden>Show more</button>
-          </div>
-        </div>
-      </section>
-
-      <!-- 3. MEETINGS (dark green) -->
-      <section id="page-meetings" class="page" data-page="2" aria-label="Meetings">
-        <!-- Overview -->
-        <div id="meetingsOverview" class="meetings-view active">
-          <div class="meetings-head">
-            <h1 class="huge-title title-medium">Meetings</h1>
-            <div class="btn-row">
-              <button id="btnMeetingOptions" class="act-btn" type="button" aria-expanded="false" aria-controls="meetingOptionsPanel">Options</button>
-            </div>
-          </div>
-
-          <div id="meetingRecordingBanner" class="inline-bar recording-banner" hidden>
-            <span id="meetingBannerText" class="banner-text"></span>
-            <button id="btnReturnLiveMeeting" class="act-btn orange-solid compact" type="button">Open live meeting</button>
-          </div>
-
-          <div class="btn-row meetings-primary-row">
-            <button id="btnStartMeeting" class="start-notes-btn" type="button">Start notes</button>
-            <p class="hint-text on-dark meetings-privacy-hint">Only text is saved, never the sound. Tell others you are taking notes.</p>
-          </div>
-
-          <div id="meetingOptionsPanel" class="flat-panel on-dark" hidden>
-            <div class="panel-row">
-              <button id="optMeetingPc" class="act-btn compact" type="button" aria-pressed="false">Write down PC sound: Off</button>
-              <button id="optLearnVoice" class="act-btn compact" type="button" aria-pressed="false">Know my voice: Off</button>
-              <button id="btnForgetVoice" class="act-btn compact" type="button" hidden>Delete my voice</button>
-            </div>
-            <p id="optVoiceStatus" class="hint-text on-dark" hidden></p>
-
-            <div class="panel-grid">
-              <label class="field-label on-dark">
-                <span>When a call starts</span>
-                <select id="optAutoMeeting" class="field-select dark-select">
+              <div class="option-row">
+                <label class="option-label" for="optAutoMeeting">When a call starts</label>
+                <select id="optAutoMeeting" class="field-select">
                   <option value="start">Take notes by itself</option>
                   <option value="ask">Remind me</option>
                   <option value="off">Do nothing</option>
                 </select>
-              </label>
-
-              <label class="field-label on-dark">
-                <span>Summary language</span>
-                <select id="optSummaryLang" class="field-select dark-select"></select>
-              </label>
-
-              <label class="field-label on-dark">
-                <span>Write notes as</span>
-                <select id="optNotesKind" class="field-select dark-select">
+              </div>
+              <div class="option-row">
+                <label class="option-label" for="optSummaryLang">Summary language</label>
+                <select id="optSummaryLang" class="field-select"></select>
+              </div>
+              <div class="option-row">
+                <label class="option-label" for="optNotesKind">Write notes as</label>
+                <select id="optNotesKind" class="field-select">
                   <option value="meeting">Meeting: decisions and to-do list</option>
                   <option value="lecture">Lecture: key points, terms and questions</option>
                 </select>
-              </label>
-            </div>
-
-            <div class="panel-row">
-              <button id="optTelegram" class="act-btn compact" type="button" aria-pressed="false" hidden>Send notes to Telegram: Off</button>
-              <button id="optDrive" class="act-btn compact" type="button" aria-pressed="false" hidden>Save notes to Google Drive: Off</button>
-              <button id="optDriveAll" class="act-btn compact" type="button" aria-pressed="false" hidden>Save dictations and notes to Drive: Off</button>
-              <button id="btnMeetingDriveSetup" class="act-btn compact" type="button">Connect Google Drive</button>
-            </div>
-
-            <div class="panel-row">
-              <span id="optFolderPath" class="hint-text on-dark"></span>
-              <button id="btnChooseFolder" class="act-btn compact" type="button">Choose folder</button>
-              <button id="btnNoFolder" class="act-btn compact" type="button">No folder</button>
-            </div>
-          </div>
-
-          <div class="meetings-filter-bar">
-            <select id="meetingFolderFilter" class="field-select dark-select" aria-label="Filter by folder">
-              <option value="">All folders</option>
-            </select>
-            <input id="meetingSearch" class="field-search dark-input" type="search" aria-label="Search meetings" placeholder="Search all meetings…">
-          </div>
-
-          <div class="ask-all-bar">
-            <div class="inline-bar">
-              <input id="askAllInput" class="field-input light-box grow-input" type="text" aria-label="Ask across meetings" placeholder="Ask across meetings…">
-              <button id="btnAskAll" class="act-btn orange-solid" type="button">Ask</button>
-              <button id="btnClearAskAll" class="act-btn compact" type="button" hidden>Clear</button>
-            </div>
-            <div id="askAllResult" class="answer-box on-dark" hidden>
-              <p id="askAllAnswer" class="answer-text"></p>
-              <textarea id="askAllPassages" class="field-textarea light-box passages-box" rows="4" readonly aria-label="Matching passages" hidden></textarea>
-              <div id="askAllSources" class="btn-row"></div>
-            </div>
-          </div>
-
-          <div id="meetingsEmpty" class="empty-state dark-empty" hidden>
-            <p id="meetingsEmptyText" class="empty-sentence"></p>
-            <button id="btnMeetingsEmpty" class="act-btn solid" type="button">Start notes</button>
-          </div>
-
-          <div id="pastMeetingsList" class="past-meetings"></div>
-        </div>
-
-        <!-- Live Two Voices -->
-        <div id="meetingsLive" class="meetings-view">
-          <div class="live-top">
-            <div class="btn-row">
-              <button id="btnLiveBack" class="act-btn compact" type="button">All meetings</button>
-              <span id="meetingTimer" class="tabular-nums live-timer">00:00</span>
-              <span id="meetingLiveStatus" class="hint-text on-dark"></span>
-            </div>
-            <div class="btn-row">
-              <button id="btnMissSummary" class="act-btn compact" type="button" aria-expanded="false">What did I miss?</button>
-              <button id="btnStopMeeting" class="act-btn orange-solid compact" type="button">Stop and summarise</button>
-            </div>
-          </div>
-
-          <div id="meetingProblemBar" class="inline-bar problem-bar" hidden>
-            <span id="meetingProblemText"></span>
-          </div>
-
-          <div id="missChoicesBar" class="inline-bar" hidden>
-            <span class="bar-hint on-dark">Catch me up on:</span>
-            <button class="act-btn compact" type="button" data-miss="5">Last 5 minutes</button>
-            <button class="act-btn compact" type="button" data-miss="15">Last 15 minutes</button>
-            <button class="act-btn compact" type="button" data-miss="0">Everything</button>
-            <button id="btnCancelMissChoices" class="act-btn compact" type="button">Close</button>
-          </div>
-
-          <div class="two-voices-stage">
-            <div id="voiceYou" class="voice-half">
-              <div class="voice-label-row">
-                <span class="voice-heading">You</span>
               </div>
-              <div id="voiceYouLines" class="voice-lines"></div>
-            </div>
-
-            <div id="voiceOther" class="voice-half">
-              <div class="voice-label-row">
-                <div id="liveSpeakerButtons" class="btn-row"></div>
+              <div class="option-row" id="optTelegramRow" hidden>
+                <span class="option-label">Send notes to Telegram</span>
+                <button id="optTelegram" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Send notes to Telegram" hidden><span class="lk-switch-thumb"></span></button>
               </div>
-              <div id="voiceOtherLines" class="voice-lines"></div>
-            </div>
-          </div>
-
-          <div id="liveNotesWrap" class="live-notes-wrap">
-            <label class="field-label on-dark">
-              <span>My notes (used in the summary)</span>
-              <textarea id="liveMyNotes" class="field-textarea light-box" rows="2" placeholder="Type your own notes during the meeting…"></textarea>
-            </label>
-          </div>
-
-          <div id="missSheet" class="miss-sheet" role="dialog" aria-label="What you missed" aria-hidden="true" hidden>
-            <div class="sheet-head">
-              <strong class="sheet-title">What you missed</strong>
-              <button id="btnCloseMiss" class="act-btn compact dark-border" type="button">Close</button>
-            </div>
-            <p id="missBody" class="miss-body"></p>
-          </div>
-        </div>
-
-        <!-- Finished / Open Meeting -->
-        <div id="meetingsFinished" class="meetings-view">
-          <div class="meetings-head fin-head">
-            <div class="fin-title-wrap">
-              <input id="finTitleInput" class="fin-title-input" type="text" aria-label="Meeting title" placeholder="Meeting title">
-              <div id="finMeta" class="hint-text on-dark tabular-nums"></div>
-            </div>
-            <div class="btn-row">
-              <button id="btnMeetingFolder" class="act-btn compact" type="button">Folder</button>
-              <button id="btnMeetingBack" class="act-btn compact" type="button">All meetings</button>
-            </div>
-          </div>
-
-          <div id="meetingFolderBar" class="inline-bar" hidden>
-            <span class="bar-hint on-dark">Folder:</span>
-            <div id="meetingFolderChips" class="btn-row"></div>
-            <input id="meetingFolderInput" class="field-input light-box" type="text" aria-label="Folder name" placeholder="New folder name…">
-            <button id="btnSaveMeetingFolder" class="act-btn orange-solid compact" type="button">Save</button>
-            <button id="btnClearMeetingFolder" class="act-btn compact" type="button">No folder</button>
-            <button id="btnCloseMeetingFolder" class="act-btn compact" type="button">Close</button>
-          </div>
-
-          <div id="finSpeakersRow" class="inline-bar" hidden>
-            <span class="bar-hint on-dark">Who spoke:</span>
-            <div id="finSpeakersList" class="btn-row"></div>
-          </div>
-
-          <div id="speakerRenameBar" class="inline-bar" hidden>
-            <span id="speakerRenameLabel" class="bar-hint on-dark"></span>
-            <input id="speakerRenameInput" class="field-input light-box" type="text" aria-label="New speaker name" placeholder="Person's name">
-            <button id="btnSaveSpeakerRename" class="act-btn orange-solid compact" type="button">Rename</button>
-            <button id="btnCancelSpeakerRename" class="act-btn compact" type="button">Cancel</button>
-          </div>
-
-          <div class="fin-tabs" role="tablist" aria-label="Meeting sections">
-            <button class="act-btn compact fin-tab active" type="button" role="tab" aria-selected="true" data-mtab="summary">Summary</button>
-            <button class="act-btn compact fin-tab" type="button" role="tab" aria-selected="false" data-mtab="notes">My notes</button>
-            <button class="act-btn compact fin-tab" type="button" role="tab" aria-selected="false" data-mtab="transcript">Transcript</button>
-          </div>
-
-          <div class="fin-content">
-            <div id="mtabSummary" class="mtab-pane active" role="tabpanel">
-              <textarea id="finSummaryInput" class="field-textarea light-box full-pane-textarea" aria-label="Meeting summary" placeholder="No summary yet. Write one or regenerate it."></textarea>
-            </div>
-            <div id="mtabNotes" class="mtab-pane" role="tabpanel" hidden>
-              <textarea id="finNotesInput" class="field-textarea light-box full-pane-textarea" aria-label="My meeting notes" placeholder="Type your own notes here. The summary uses them."></textarea>
-            </div>
-            <div id="mtabTranscript" class="mtab-pane" role="tabpanel" hidden>
-              <div class="btn-row">
-                <button id="btnCopyTranscript" class="act-btn compact" type="button">Copy transcript</button>
-                <button id="btnCopyForAi" class="act-btn compact" type="button">Copy for ChatGPT or Claude</button>
+              <div class="option-row" id="optDriveRow" hidden>
+                <span class="option-label">Save notes to Google Drive</span>
+                <button id="optDrive" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Save notes to Google Drive" hidden><span class="lk-switch-thumb"></span></button>
               </div>
-              <div id="finTranscriptLines" class="transcript-list"></div>
-            </div>
-          </div>
-
-          <div id="meetingAgainBar" class="inline-bar" hidden>
-            <span class="bar-hint on-dark">Write summary again in:</span>
-            <div id="meetingAgainChoices" class="btn-row"></div>
-            <button id="btnCloseMeetingAgain" class="act-btn compact" type="button">Close</button>
-          </div>
-
-          <div id="meetingAskRow" class="inline-col" hidden>
-            <div class="inline-bar">
-              <input id="meetingAskInput" class="field-input light-box grow-input" type="text" aria-label="Ask about this meeting" placeholder="Ask about this meeting…">
-              <button id="btnMeetingAskGo" class="act-btn orange-solid compact" type="button">Ask</button>
-              <button id="btnMeetingAskClose" class="act-btn compact" type="button">Close</button>
-            </div>
-          </div>
-
-          <div id="meetingAnswerBox" class="answer-box on-dark" hidden>
-            <p id="meetingAskAnswer" class="answer-text"></p>
-            <button id="btnClearMeetingAnswer" class="act-btn compact" type="button">Clear</button>
-          </div>
-
-          <div class="btn-row fin-actions">
-            <button id="btnMeetingCopy" class="act-btn solid compact" type="button">Copy</button>
-            <button id="btnMeetingSaveFile" class="act-btn compact" type="button">Save as file</button>
-            <button id="btnMeetingAgain" class="act-btn compact" type="button">Summary again</button>
-            <button id="btnMeetingDrive" class="act-btn compact" type="button">Save to Drive</button>
-            <button id="btnMeetingTelegram" class="act-btn compact" type="button" hidden>Send to Telegram</button>
-            <button id="btnMeetingAsk" class="act-btn compact" type="button">Ask</button>
-            <button id="btnMeetingDelete" class="act-btn compact" type="button">Delete</button>
-            <span id="meetingStatus" class="status-line on-dark" role="status" aria-live="polite"></span>
-          </div>
-        </div>
-      </section>
-
-      <!-- 4. NOTES (warm yellow) -->
-      <section id="page-notes" class="page" data-page="3" aria-label="Notes">
-        <div class="notes-head">
-          <h1 class="huge-title title-medium">Notes</h1>
-          <div class="btn-row">
-            <input id="notesSearch" class="field-search paper-input" type="search" aria-label="Search notes" placeholder="Search notes…">
-            <button id="btnNewNote" class="act-btn solid" type="button">New note</button>
-            <button id="btnSpeakNote" class="act-btn" type="button">Speak a note</button>
-            <button id="btnNoteUndo" class="act-btn orange-solid" type="button" hidden>Undo delete</button>
-          </div>
-        </div>
-
-        <div id="notesEmpty" class="empty-state" hidden>
-          <p id="notesEmptyText" class="empty-sentence"></p>
-          <button id="btnNotesEmpty" class="act-btn solid" type="button">New note</button>
-        </div>
-
-        <div id="notesPileStage" class="notes-pile-stage"></div>
-
-        <!-- Unfolded full-window sheet editor (above bottom bar) -->
-        <div id="noteEditorOverlay" class="note-editor-overlay" role="dialog" aria-modal="true" aria-label="Edit note" aria-hidden="true" hidden>
-          <canvas id="noteInkCanvas" aria-hidden="true"></canvas>
-          <div class="note-editor-inner">
-            <input id="noteEditTitle" class="note-edit-title" type="text" aria-label="Note title" placeholder="First line is the title…">
-            <textarea id="noteEditBody" class="note-edit-body" aria-label="Note text" placeholder="Write or speak your note…"></textarea>
-            <div class="btn-row note-editor-actions">
-              <div class="btn-row">
-                <button id="btnNoteDone" class="act-btn solid dark-solid" type="button">Done</button>
-                <button id="btnNoteSheetSpeak" class="act-btn dark-border" type="button">Speak a note</button>
-                <button id="btnNoteCopy" class="act-btn dark-border" type="button">Copy</button>
-                <button id="btnNoteDelete" class="act-btn dark-border" type="button">Delete</button>
+              <div class="option-row" id="optDriveAllRow" hidden>
+                <span class="option-label">Save dictations and notes to Drive</span>
+                <button id="optDriveAll" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Save dictations and notes to Drive" hidden><span class="lk-switch-thumb"></span></button>
               </div>
-              <span id="noteEditorStatus" class="status-line on-light" role="status" aria-live="polite"></span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 5. MY WORDS (orange on paper) -->
-      <section id="page-words" class="page" data-page="4" aria-label="My words">
-        <div class="words-tabs" role="tablist" aria-label="Word lists">
-          <button id="tabNames" class="words-tab active" type="button" role="tab" aria-selected="true" data-wtab="names">Names</button>
-          <button id="tabCorrections" class="words-tab" type="button" role="tab" aria-selected="false" data-wtab="corrections">Corrections</button>
-          <button id="tabSnippets" class="words-tab" type="button" role="tab" aria-selected="false" data-wtab="snippets">Snippets</button>
-          <button id="tabApart" class="words-tab" type="button" role="tab" aria-selected="false" data-wtab="apart">Leave out</button>
-        </div>
-
-        <p id="wordsAbout" class="hint-text"></p>
-
-        <div class="words-add-bar">
-          <input id="wordsInput1" class="field-input grow-input" type="text" aria-label="First value" placeholder="">
-          <input id="wordsInput2" class="field-input grow-input" type="text" aria-label="Second value" placeholder="" hidden>
-          <textarea id="wordsSnippetBody" class="field-textarea grow-input" rows="2" aria-label="Snippet text" placeholder="Text to type…" hidden></textarea>
-          <button id="btnWordsAdd" class="act-btn orange-solid" type="button">Add</button>
-        </div>
-
-        <div id="wordsCorrectedPreview" class="words-corrected-preview" aria-live="polite"></div>
-
-        <div id="wordsEmpty" class="empty-state compact-empty" hidden>
-          <p id="wordsEmptyText" class="empty-sentence"></p>
-          <button id="btnWordsEmpty" class="act-btn solid" type="button">Add first</button>
-        </div>
-
-        <div id="wordsList" class="words-list"></div>
-
-        <div id="wordsNoticedSection" class="words-sub-section" hidden>
-          <h2 class="section-label">Lekhani noticed</h2>
-          <div id="wordsNoticedList" class="words-list"></div>
-        </div>
-
-        <div id="wordsLearnedSection" class="words-sub-section" hidden>
-          <h2 class="section-label">Learned by itself</h2>
-          <div id="wordsLearnedList" class="words-list"></div>
-        </div>
-      </section>
-
-      <!-- 6. STYLE (deep red) -->
-      <section id="page-style" class="page" data-page="5" aria-label="Style">
-        <h1 class="huge-title title-medium">Style</h1>
-        <p id="stylePreview" class="style-preview"></p>
-
-        <div class="style-section">
-          <h2 class="section-label">Style for each kind of app</h2>
-          <div id="styleAppsGrid" class="style-apps-grid"></div>
-        </div>
-
-        <div id="styleCleanSection" class="style-section" hidden>
-          <h2 class="section-label">Clean-up</h2>
-          <div id="styleCleanSwitches" class="btn-row"></div>
-        </div>
-
-        <div class="style-section">
-          <h2 class="section-label">Exceptions</h2>
-          <p class="hint-text on-dark">Lekhani treats this app as</p>
-          <div class="inline-bar">
-            <input id="styleApartApp" class="field-input light-box" type="text" aria-label="App name" placeholder="App (e.g. winword.exe)">
-            <select id="styleApartChoice" class="field-select dark-select" aria-label="Lekhani treats this app as"></select>
-            <button id="btnAddStyleApart" class="act-btn orange-solid compact" type="button">Add</button>
-          </div>
-          <div id="styleApartList" class="style-apart-list"></div>
-        </div>
-
-        <div class="style-section">
-          <h2 class="section-label">AI rewrites</h2>
-          <p class="hint-text on-dark">Four shortcuts (Ctrl+Shift+Alt+1 to 4) rewrite selected text. Changes save automatically.</p>
-          <div id="rewritesGrid" class="rewrites-grid"></div>
-          <div class="btn-row">
-            <button id="btnSaveRewrites" class="act-btn solid compact" type="button">Save rewrites</button>
-            <span id="rewritesStatus" class="status-line on-dark" role="status" aria-live="polite"></span>
-          </div>
-        </div>
-      </section>
-
-      <!-- 7. INSIGHTS (black on paper — Voice rings) -->
-      <section id="page-insights" class="page" data-page="6" aria-label="Insights">
-        <div class="insights-head">
-          <h1 class="huge-title title-medium">Insights</h1>
-          <span id="insightsHint" class="hint-text">Click a voice ring to unroll</span>
-        </div>
-
-        <div id="insightsEmpty" class="empty-state" hidden>
-          <p class="empty-sentence">No dictations recorded yet.</p>
-          <button id="btnInsightsEmpty" class="act-btn solid" type="button">Speak</button>
-        </div>
-
-        <div id="insightsBody">
-          <div id="insightsTotals" class="stats-row totals-row"></div>
-          <div id="ringsGrid" class="rings-grid" aria-label="Last 14 days"></div>
-
-          <div id="insightsUnroll" class="insights-unroll" aria-live="polite">
-            <div id="insightDayLabel" class="hint-text"></div>
-            <canvas id="insightWaveCanvas" width="980" height="112" aria-hidden="true"></canvas>
-            <div class="stats-row">
-              <div>
-                <div class="stat-label">Words</div>
-                <div id="statWords" class="tabular-nums stat-val">0</div>
-              </div>
-              <div>
-                <div class="stat-label">Speed (wpm)</div>
-                <div id="statSpeed" class="tabular-nums stat-val">0</div>
-              </div>
-              <div>
-                <div class="stat-label">Time saved (min)</div>
-                <div id="statSaved" class="tabular-nums stat-val">0</div>
-              </div>
-            </div>
-          </div>
-
-          <div id="insightsPerApp" class="style-section" hidden>
-            <h2 class="section-label on-paper">By app</h2>
-            <div id="insightsPerAppList" class="simple-list"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 8. SETTINGS (near black) -->
-      <section id="page-settings" class="page" data-page="7" aria-label="Settings">
-        <canvas id="lookInkCanvas" aria-hidden="true"></canvas>
-        <div class="settings-head">
-          <h1 class="huge-title title-medium">Settings</h1>
-          <button id="btnUpdateSettings" class="act-btn orange-solid compact" type="button" hidden>Update ready</button>
-        </div>
-
-        <div class="settings-stack" id="settingsStack">
-          <!-- 1. Speaking -->
-          <div class="settings-section" data-skey="speaking">
-            <button class="settings-word" type="button" aria-expanded="false">Speaking</button>
-            <div class="settings-rows">
-              <div class="settings-row">
-                <label class="field-label">
-                  <span>Language</span>
-                  <select id="setModeSelect" class="field-select dark-select"></select>
-                </label>
-              </div>
-              <div class="settings-row">
+              <div class="option-row">
+                <span id="optFolderPath" class="hint-text"></span>
                 <div class="btn-row">
-                  <select id="micSelect" class="field-select dark-select" aria-label="Microphone"></select>
-                  <canvas id="micLevelCanvas" width="220" height="28" aria-label="Microphone level"></canvas>
-                  <button id="btnTestMic" class="act-btn compact" type="button">Test</button>
+                  <button id="btnChooseFolder" class="btn btn-normal" type="button">Choose folder</button>
+                  <button id="btnNoFolder" class="btn btn-quiet" type="button">No folder</button>
+                  <button id="btnMeetingDriveSetup" class="btn btn-normal" type="button">Connect Google Drive</button>
                 </div>
               </div>
-              <p id="micTestText" class="hint-text" role="status" aria-live="polite"></p>
-              <div class="settings-row">
-                <button id="swLiveWords" class="act-btn compact" type="button" aria-pressed="false">Show words while speaking: Off</button>
-                <button id="swPressEnter" class="act-btn compact" type="button" aria-pressed="false">Say "press enter": Off</button>
-                <button id="swQuietApps" class="act-btn compact" type="button" aria-pressed="false">Mute other sound: Off</button>
+            </div>
+
+            <div class="meetings-toolbar">
+              <div class="toolbar-row">
+                <select id="meetingFolderFilter" class="field-select" aria-label="Filter by folder">
+                  <option value="">All folders</option>
+                </select>
+                <div class="search-wrap">
+                  <svg class="icon search-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                  <input id="meetingSearch" class="field-search" type="search" aria-label="Search meetings" placeholder="Search meetings">
+                </div>
               </div>
+              <div class="ask-all-inline">
+                <input id="askAllInput" class="field-input grow-input" type="text" aria-label="Ask across meetings" placeholder="Ask about your meetings">
+                <button id="btnAskAll" class="btn btn-normal" type="button">Ask</button>
+                <button id="btnClearAskAll" class="btn btn-quiet" type="button" hidden>Clear</button>
+              </div>
+            </div>
+
+            <div id="askAllResult" class="surface-card answer-box" hidden>
+              <span class="answer-label">From your meetings</span>
+              <p id="askAllAnswer" class="answer-text"></p>
+              <textarea id="askAllPassages" class="field-textarea passages-box" rows="4" readonly aria-label="Matching passages" hidden></textarea>
+              <div id="askAllSources" class="btn-row"></div>
+            </div>
+
+            <div id="meetingsEmpty" class="empty-state" hidden>
+              <p id="meetingsEmptyText" class="empty-sentence"></p>
+              <button id="btnMeetingsEmpty" class="btn btn-main" type="button">Start notes</button>
+            </div>
+
+            <div id="pastMeetingsList" class="past-meetings"></div>
+          </div>
+
+          <!-- Live Meeting -->
+          <div id="meetingsLive" class="meetings-view">
+            <div class="live-top">
+              <div class="live-status-group">
+                <span class="rec-dot" aria-hidden="true"></span>
+                <span class="rec-label">Recording</span>
+                <span id="meetingTimer" class="tabular-nums live-timer">00:00</span>
+                <span id="meetingLiveStatus" class="hint-text"></span>
+              </div>
+              <div class="toolbar-row">
+                <button id="btnLiveBack" class="btn btn-quiet" type="button">All meetings</button>
+                <button id="btnMissSummary" class="btn btn-normal" type="button" aria-expanded="false">What did I miss?</button>
+                <button id="btnStopMeeting" class="btn btn-main" type="button">Stop and summarise</button>
+              </div>
+            </div>
+
+            <div id="meetingProblemBar" class="surface-card problem-bar" hidden>
+              <span id="meetingProblemText"></span>
+            </div>
+
+            <div id="missChoicesBar" class="inline-bar" hidden>
+              <span class="bar-hint">Catch me up on:</span>
+              <button class="btn btn-normal" type="button" data-miss="5">Last 5 minutes</button>
+              <button class="btn btn-normal" type="button" data-miss="15">Last 15 minutes</button>
+              <button class="btn btn-normal" type="button" data-miss="0">Everything</button>
+              <button id="btnCancelMissChoices" class="btn btn-quiet" type="button">Close</button>
+            </div>
+
+            <div id="liveRenameAnchor"></div>
+
+            <div class="live-grid">
+              <div class="live-voices">
+                <div id="voiceYou" class="voice-half">
+                  <div class="voice-label-row">
+                    <span class="voice-heading is-you">You</span>
+                  </div>
+                  <div id="voiceYouLines" class="voice-lines"></div>
+                </div>
+
+                <div id="voiceOther" class="voice-half">
+                  <div class="voice-label-row">
+                    <div id="liveSpeakerButtons" class="btn-row"></div>
+                  </div>
+                  <div id="voiceOtherLines" class="voice-lines"></div>
+                </div>
+              </div>
+
+              <aside id="liveNotesWrap" class="live-notes-aside" aria-label="My notes">
+                <h2 class="section-heading">My notes</h2>
+                <textarea id="liveMyNotes" class="field-textarea live-notes-area" rows="8" aria-label="My notes (used in the summary)" placeholder="Type a quick note…"></textarea>
+              </aside>
+            </div>
+
+            <div id="missSheet" class="surface-card miss-sheet" role="dialog" aria-label="What you missed" aria-hidden="true" hidden>
+              <div class="sheet-head">
+                <span class="answer-label">Catch-up</span>
+                <button id="btnCloseMiss" class="btn btn-quiet" type="button">Close</button>
+              </div>
+              <p id="missBody" class="miss-body"></p>
             </div>
           </div>
 
-          <!-- 2. Server -->
-          <div class="settings-section" data-skey="server">
-            <button class="settings-word" type="button" aria-expanded="false">Server</button>
-            <div class="settings-rows">
-              <div id="serverChoiceRow" class="btn-row" hidden>
-                <button id="btnServerCloud" class="act-btn compact" type="button" data-server="cloud">My server, else laptop</button>
-                <button id="btnServerLocal" class="act-btn compact" type="button" data-server="local">Only this laptop</button>
+          <!-- Finished Meeting -->
+          <div id="meetingsFinished" class="meetings-view">
+            <div class="fin-head">
+              <div class="fin-title-wrap">
+                <input id="finTitleInput" class="fin-title-input" type="text" aria-label="Meeting title" placeholder="Meeting title">
+                <div id="finMeta" class="hint-text tabular-nums"></div>
               </div>
-              <p id="serverDesc" class="hint-text"></p>
-              <div class="settings-row">
-                <label class="field-label">
-                  <span>Free up memory</span>
-                  <select id="setIdleMinutes" class="field-select dark-select">
+              <div class="toolbar-row">
+                <button id="btnMeetingFolder" class="btn btn-normal" type="button">Folder</button>
+                <button id="btnMeetingBack" class="btn btn-quiet" type="button">
+                  <svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+                  <span>All meetings</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="meetingFolderBar" class="surface-card inline-bar" hidden>
+              <span class="bar-hint">Folder:</span>
+              <div id="meetingFolderChips" class="btn-row"></div>
+              <input id="meetingFolderInput" class="field-input" type="text" aria-label="Folder name" placeholder="New folder name…">
+              <button id="btnSaveMeetingFolder" class="btn btn-main" type="button">Save</button>
+              <button id="btnClearMeetingFolder" class="btn btn-normal" type="button">No folder</button>
+              <button id="btnCloseMeetingFolder" class="btn btn-quiet" type="button">Close</button>
+            </div>
+
+            <div id="finSpeakersRow" class="inline-bar" hidden>
+              <span class="bar-hint">Who spoke:</span>
+              <div id="finSpeakersList" class="btn-row"></div>
+            </div>
+
+            <div id="speakerRenameBar" class="surface-card inline-bar" hidden>
+              <span id="speakerRenameLabel" class="bar-hint"></span>
+              <input id="speakerRenameInput" class="field-input" type="text" aria-label="New speaker name" placeholder="Person's name">
+              <button id="btnSaveSpeakerRename" class="btn btn-main" type="button">Rename</button>
+              <button id="btnCancelSpeakerRename" class="btn btn-normal" type="button">Cancel</button>
+            </div>
+
+            <div class="fin-bar">
+              <div class="tab-bar" role="tablist" aria-label="Meeting sections">
+                <button class="tab-btn fin-tab active" type="button" role="tab" aria-selected="true" data-mtab="summary">Summary</button>
+                <button class="tab-btn fin-tab" type="button" role="tab" aria-selected="false" data-mtab="notes">My notes</button>
+                <button class="tab-btn fin-tab" type="button" role="tab" aria-selected="false" data-mtab="transcript">Transcript</button>
+              </div>
+
+              <div class="btn-row fin-actions">
+                <button id="btnCopyForAi" class="btn btn-main" type="button">Copy for ChatGPT or Claude</button>
+                <button id="btnMeetingCopy" class="btn btn-normal" type="button">Copy</button>
+                <button id="btnMeetingSaveFile" class="btn btn-normal" type="button">Save as file</button>
+                <div class="more-wrap">
+                  <button id="btnMeetingMore" class="btn btn-normal" type="button" aria-expanded="false" aria-haspopup="menu" aria-controls="meetingMoreMenu">
+                    <span>More</span>
+                    <svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                  </button>
+                  <div id="meetingMoreMenu" class="more-menu align-right" role="menu" aria-label="More meeting actions" hidden>
+                    <button id="btnMeetingAgain" class="more-item" role="menuitem" type="button">Summary again</button>
+                    <button id="btnMeetingAsk" class="more-item" role="menuitem" type="button">Ask</button>
+                    <button id="btnMeetingDrive" class="more-item" role="menuitem" type="button">Save to Drive</button>
+                    <button id="btnMeetingTelegram" class="more-item" role="menuitem" type="button" hidden>Send to Telegram</button>
+                    <div class="more-sep" role="separator"></div>
+                    <button id="btnMeetingDelete" class="more-item is-danger" role="menuitem" type="button">Delete</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <span id="meetingStatus" class="status-line" role="status" aria-live="polite"></span>
+
+            <div id="meetingAgainBar" class="surface-card inline-bar" hidden>
+              <span class="bar-hint">Write summary again in:</span>
+              <div id="meetingAgainChoices" class="btn-row"></div>
+              <button id="btnCloseMeetingAgain" class="btn btn-quiet" type="button">Close</button>
+            </div>
+
+            <div id="meetingAskRow" class="surface-card inline-bar" hidden>
+              <input id="meetingAskInput" class="field-input grow-input" type="text" aria-label="Ask about this meeting" placeholder="Ask about this meeting…">
+              <button id="btnMeetingAskGo" class="btn btn-main" type="button">Ask</button>
+              <button id="btnMeetingAskClose" class="btn btn-quiet" type="button">Close</button>
+            </div>
+
+            <div id="meetingAnswerBox" class="surface-card answer-box" hidden>
+              <p id="meetingAskAnswer" class="answer-text"></p>
+              <div>
+                <button id="btnClearMeetingAnswer" class="btn btn-quiet" type="button">Clear</button>
+              </div>
+            </div>
+
+            <div class="fin-content">
+              <div id="mtabSummary" class="mtab-pane active" role="tabpanel">
+                <textarea id="finSummaryInput" class="field-textarea full-pane-textarea" aria-label="Meeting summary" placeholder="No summary yet. Write one or regenerate it."></textarea>
+              </div>
+              <div id="mtabNotes" class="mtab-pane" role="tabpanel" hidden>
+                <textarea id="finNotesInput" class="field-textarea full-pane-textarea" aria-label="My meeting notes" placeholder="Type your own notes here. The summary uses them."></textarea>
+              </div>
+              <div id="mtabTranscript" class="mtab-pane" role="tabpanel" hidden>
+                <div class="btn-row mtab-tx-actions">
+                  <button id="btnCopyTranscript" class="btn btn-normal" type="button">Copy transcript</button>
+                </div>
+                <div id="finTranscriptLines" class="transcript-list"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. NOTES -->
+      <section id="page-notes" class="page" data-page="3" aria-label="Notes">
+        <div class="page-inner">
+          <div class="page-head">
+            <h1 class="page-title">Notes</h1>
+            <div class="toolbar-row">
+              <div class="search-wrap">
+                <svg class="icon search-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                <input id="notesSearch" class="field-search" type="search" aria-label="Search notes" placeholder="Search notes">
+              </div>
+              <button id="btnNewNote" class="btn btn-main" type="button">
+                <svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                <span>New note</span>
+              </button>
+              <button id="btnSpeakNote" class="btn btn-normal" type="button">
+                <svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>
+                <span>Speak a note</span>
+              </button>
+              <button id="btnNoteUndo" class="btn btn-soft" type="button" hidden>Undo delete</button>
+            </div>
+          </div>
+
+          <div id="notesEmpty" class="empty-state" hidden>
+            <p id="notesEmptyText" class="empty-sentence"></p>
+            <button id="btnNotesEmpty" class="btn btn-main" type="button">New note</button>
+          </div>
+
+          <div id="notesSplit" class="notes-split">
+            <div id="notesPileStage" class="notes-list" aria-label="All notes"></div>
+
+            <!-- Inline right-side editor card -->
+            <div id="noteEditorOverlay" class="note-editor-card" role="region" aria-label="Selected note" aria-hidden="true" hidden>
+              <div class="note-editor-head">
+                <input id="noteEditTitle" class="note-edit-title" type="text" aria-label="Note title" placeholder="First line is the title…">
+                <span id="noteEditDate" class="quiet-text tabular-nums"></span>
+              </div>
+              <textarea id="noteEditBody" class="note-edit-body" aria-label="Note text" placeholder="Write or speak your note…"></textarea>
+              <div class="note-editor-actions">
+                <div class="btn-row">
+                  <button id="btnNoteCopy" class="btn btn-normal" type="button">Copy</button>
+                  <button id="btnNoteSheetSpeak" class="btn btn-normal" type="button">Speak a note</button>
+                  <button id="btnNoteDone" class="btn btn-main" type="button">Done</button>
+                </div>
+                <div class="btn-row">
+                  <span id="noteEditorStatus" class="status-line" role="status" aria-live="polite"></span>
+                  <button id="btnNoteDelete" class="btn btn-quiet btn-danger" type="button">Delete</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. MY WORDS -->
+      <section id="page-words" class="page" data-page="4" aria-label="My words">
+        <div class="page-inner">
+          <div class="page-head">
+            <h1 class="page-title">My words</h1>
+          </div>
+
+          <div class="tab-bar words-tabs" role="tablist" aria-label="Word lists">
+            <button id="tabNames" class="tab-btn words-tab active" type="button" role="tab" aria-selected="true" data-wtab="names">Names</button>
+            <button id="tabCorrections" class="tab-btn words-tab" type="button" role="tab" aria-selected="false" data-wtab="corrections">Corrections</button>
+            <button id="tabSnippets" class="tab-btn words-tab" type="button" role="tab" aria-selected="false" data-wtab="snippets">Snippets</button>
+            <button id="tabApart" class="tab-btn words-tab" type="button" role="tab" aria-selected="false" data-wtab="apart">Leave out</button>
+          </div>
+
+          <p id="wordsAbout" class="hint-text"></p>
+
+          <div id="wordsEmpty" class="empty-state compact-empty" hidden>
+            <p id="wordsEmptyText" class="empty-sentence"></p>
+            <button id="btnWordsEmpty" class="btn btn-main" type="button">Add first</button>
+          </div>
+
+          <div id="wordsList" class="words-list"></div>
+
+          <div class="words-add-bar">
+            <input id="wordsInput1" class="field-input grow-input" type="text" aria-label="First value" placeholder="">
+            <input id="wordsInput2" class="field-input grow-input" type="text" aria-label="Second value" placeholder="" hidden>
+            <textarea id="wordsSnippetBody" class="field-textarea grow-input" rows="2" aria-label="Snippet text" placeholder="Text to type…" hidden></textarea>
+            <button id="btnWordsAdd" class="btn btn-normal" type="button">Add</button>
+          </div>
+
+          <div id="wordsCorrectedPreview" class="words-corrected-preview" aria-live="polite"></div>
+
+          <div id="wordsNoticedSection" class="words-sub-section" hidden>
+            <h2 class="section-heading">Lekhani noticed</h2>
+            <div id="wordsNoticedList" class="words-list"></div>
+          </div>
+
+          <div id="wordsLearnedSection" class="words-sub-section" hidden>
+            <div class="section-head-inline">
+              <h2 class="section-heading">Learned by itself</h2>
+              <span class="quiet-text">Picked up when you edited a sentence</span>
+            </div>
+            <div id="wordsLearnedList" class="words-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. STYLE -->
+      <section id="page-style" class="page" data-page="5" aria-label="Style">
+        <div class="page-inner">
+          <div class="page-head">
+            <h1 class="page-title">Style</h1>
+          </div>
+
+          <div class="style-preview-block">
+            <div class="style-preview-head">
+              <span class="quiet-text">Preview</span>
+              <div id="stylePreviewChoices" class="segmented" role="radiogroup" aria-label="Preview style"></div>
+            </div>
+            <p id="stylePreview" class="style-preview"></p>
+          </div>
+
+          <div class="style-section">
+            <h2 class="section-heading">Style for each kind of app</h2>
+            <div id="styleAppsGrid" class="style-apps-grid"></div>
+          </div>
+
+          <div id="styleCleanSection" class="style-section" hidden>
+            <h2 class="section-heading">Clean-up</h2>
+            <div id="styleCleanSwitches" class="option-list"></div>
+          </div>
+
+          <div class="style-section">
+            <h2 class="section-heading">Exceptions</h2>
+            <p class="hint-text">Lekhani treats this app as</p>
+            <div class="inline-bar exceptions-add">
+              <input id="styleApartApp" class="field-input" type="text" aria-label="App name" placeholder="App (e.g. winword.exe)">
+              <select id="styleApartChoice" class="field-select" aria-label="Lekhani treats this app as"></select>
+              <button id="btnAddStyleApart" class="btn btn-normal" type="button">Add</button>
+            </div>
+            <div id="styleApartList" class="style-apart-list"></div>
+          </div>
+
+          <div class="style-section">
+            <div class="section-head-inline">
+              <h2 class="section-heading">AI rewrites</h2>
+              <span class="quiet-text">Ctrl+Shift+Alt+1 to 4 rewrite selected text</span>
+            </div>
+            <div id="rewritesGrid" class="rewrites-grid"></div>
+            <div class="btn-row">
+              <button id="btnSaveRewrites" class="btn btn-main" type="button">Save rewrites</button>
+              <span id="rewritesStatus" class="status-line" role="status" aria-live="polite"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. INSIGHTS -->
+      <section id="page-insights" class="page" data-page="6" aria-label="Insights">
+        <div class="page-inner">
+          <div class="page-head">
+            <h1 class="page-title">Insights</h1>
+            <span id="insightsHint" class="quiet-text">Last 14 days</span>
+          </div>
+
+          <div id="insightsEmpty" class="empty-state" hidden>
+            <p class="empty-sentence">No dictations recorded yet.</p>
+            <button id="btnInsightsEmpty" class="btn btn-main" type="button">Speak</button>
+          </div>
+
+          <div id="insightsBody" class="insights-body">
+            <div id="insightsTotals" class="insights-totals"></div>
+
+            <div class="insights-split">
+              <div class="insights-chart-col">
+                <div class="section-head-inline">
+                  <h2 class="section-heading">Day by day</h2>
+                  <span id="insightDayLabel" class="quiet-text tabular-nums"></span>
+                </div>
+                <div id="ringsGrid" class="bars-grid" aria-label="Last 14 days"></div>
+
+                <div id="insightsUnroll" class="insights-unroll" aria-live="polite">
+                  <div class="unroll-stats">
+                    <div class="unroll-stat">
+                      <span class="quiet-text">Words</span>
+                      <span id="statWords" class="tabular-nums unroll-val">0</span>
+                    </div>
+                    <div class="unroll-stat">
+                      <span class="quiet-text">Speed (wpm)</span>
+                      <span id="statSpeed" class="tabular-nums unroll-val">0</span>
+                    </div>
+                    <div class="unroll-stat">
+                      <span class="quiet-text">Time saved (min)</span>
+                      <span id="statSaved" class="tabular-nums unroll-val">0</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="insightsPerApp" class="insights-app-col" hidden>
+                <h2 class="section-heading">By app</h2>
+                <div id="insightsPerAppList" class="simple-list"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 8. SETTINGS -->
+      <section id="page-settings" class="page" data-page="7" aria-label="Settings">
+        <div class="page-inner">
+          <div class="page-head">
+            <h1 class="page-title">Settings</h1>
+            <button id="btnUpdateSettings" class="btn btn-main" type="button" hidden>Update ready</button>
+          </div>
+
+          <div class="settings-stack" id="settingsStack">
+            <!-- 1. Speaking -->
+            <div class="settings-section expanded" data-skey="speaking">
+              <button class="settings-word" type="button" aria-expanded="true">
+                <span>Speaking</span>
+                <svg class="icon chevron-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="settings-rows">
+                <div class="option-row">
+                  <label class="option-label" for="setModeSelect">Language</label>
+                  <select id="setModeSelect" class="field-select"></select>
+                </div>
+                <div class="option-row">
+                  <div class="mic-group">
+                    <label class="option-label" for="micSelect">Microphone</label>
+                    <select id="micSelect" class="field-select" aria-label="Microphone"></select>
+                  </div>
+                  <div class="btn-row">
+                    <div id="micMeter" class="mic-meter" aria-label="Microphone level">
+                      <span class="mic-seg"></span><span class="mic-seg"></span><span class="mic-seg"></span><span class="mic-seg"></span>
+                      <span class="mic-seg"></span><span class="mic-seg"></span><span class="mic-seg"></span><span class="mic-seg"></span>
+                    </div>
+                    <button id="btnTestMic" class="btn btn-normal" type="button">Test</button>
+                  </div>
+                </div>
+                <p id="micTestText" class="hint-text" role="status" aria-live="polite"></p>
+                <div class="option-row">
+                  <span class="option-label">Show words while speaking</span>
+                  <button id="swLiveWords" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Show words while speaking"><span class="lk-switch-thumb"></span></button>
+                </div>
+                <div class="option-row">
+                  <span class="option-label">Say "press enter"</span>
+                  <button id="swPressEnter" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Say press enter"><span class="lk-switch-thumb"></span></button>
+                </div>
+                <div class="option-row">
+                  <span class="option-label">Mute other sound</span>
+                  <button id="swQuietApps" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Mute other sound"><span class="lk-switch-thumb"></span></button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 2. Server -->
+            <div class="settings-section" data-skey="server">
+              <button class="settings-word" type="button" aria-expanded="false">
+                <span>Where it is written</span>
+                <svg class="icon chevron-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="settings-rows">
+                <div id="serverChoiceRow" class="option-row" hidden>
+                  <span class="option-label">Processing</span>
+                  <div class="segmented" role="radiogroup" aria-label="Where speech is processed">
+                    <button id="btnServerCloud" class="seg-btn" type="button" data-server="cloud">My server, else laptop</button>
+                    <button id="btnServerLocal" class="seg-btn" type="button" data-server="local">Only this laptop</button>
+                  </div>
+                </div>
+                <p id="serverDesc" class="hint-text"></p>
+                <div class="option-row">
+                  <label class="option-label" for="setIdleMinutes">Free up memory</label>
+                  <select id="setIdleMinutes" class="field-select">
                     <option value="1">After 1 minute</option>
                     <option value="5">After 5 minutes</option>
                     <option value="30">After 30 minutes</option>
                     <option value="0">Never</option>
                   </select>
-                </label>
-              </div>
-            </div>
-          </div>
-
-          <!-- 3. Look -->
-          <div class="settings-section" data-skey="look">
-            <button class="settings-word" type="button" aria-expanded="false">Look</button>
-            <div class="settings-rows">
-              <p class="hint-text">The pages have their own fixed colours, so this theme only changes the floating pill and the small dialogs.</p>
-              <div class="btn-row">
-                <button class="act-btn compact" type="button" data-look="light">Light</button>
-                <button class="act-btn compact" type="button" data-look="dark">Dark</button>
-                <button class="act-btn compact" type="button" data-look="">Automatic</button>
-              </div>
-            </div>
-          </div>
-
-          <!-- 4. Pill and startup -->
-          <div class="settings-section" data-skey="pill">
-            <button class="settings-word" type="button" aria-expanded="false">Pill and startup</button>
-            <div class="settings-rows">
-              <div id="pillStage" class="pill-stage">
-                <div id="smallBarPill" class="small-bar-pill" title="Drag preview pill">
-                  <span class="pill-dot" aria-hidden="true"></span>
-                  <span>Speak</span>
-                  <span class="tabular-nums pill-bars" aria-hidden="true">|||||</span>
-                  <span>Done</span>
                 </div>
               </div>
-              <div class="btn-row">
-                <button id="swShowPill" class="act-btn compact" type="button" aria-pressed="false">Keep pill on screen: Off</button>
-                <button id="swSounds" class="act-btn compact" type="button" aria-pressed="false">Beep when listening: Off</button>
-                <button id="swStartup" class="act-btn compact" type="button" aria-pressed="false">Start with Windows: Off</button>
-              </div>
             </div>
-          </div>
 
-          <!-- 5. Shortcuts -->
-          <div class="settings-section" data-skey="shortcuts">
-            <button class="settings-word" type="button" aria-expanded="false">Shortcuts</button>
-            <div class="settings-rows">
-              <div class="settings-row">
-                <div class="field-label">
-                  <label for="setKeySelect">Dictation key</label>
-                  <div class="btn-row">
-                    <select id="setKeySelect" class="field-select dark-select"></select>
-                    <button id="btnRecordKey" class="act-btn compact" type="button" aria-pressed="false">Press a key...</button>
+            <!-- 3. Look -->
+            <div class="settings-section" data-skey="look">
+              <button class="settings-word" type="button" aria-expanded="false">
+                <span>Look</span>
+                <svg class="icon chevron-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="settings-rows">
+                <div class="option-row">
+                  <span class="option-label">Appearance</span>
+                  <div class="segmented" role="radiogroup" aria-label="Appearance">
+                    <button class="seg-btn" type="button" data-look="light">Light</button>
+                    <button class="seg-btn" type="button" data-look="dark">Dark</button>
+                    <button class="seg-btn" type="button" data-look="">Automatic</button>
                   </div>
                 </div>
               </div>
-              <p class="hint-text">A key such as Right Ctrl, a pair such as Ctrl+Win, or a side button of your mouse.</p>
-              <p class="hint-text">Click a shortcut field and press the new key combination. Backspace clears it.</p>
-              <div id="shortcutsList" class="shortcuts-list"></div>
-              <div id="fixedKeysList" class="shortcuts-list fixed-keys"></div>
             </div>
-          </div>
 
-          <!-- 6. Meetings and Drive -->
-          <div class="settings-section" data-skey="drive">
-            <button class="settings-word" type="button" aria-expanded="false">Meetings and Drive</button>
-            <div class="settings-rows">
-              <p id="settingsDriveText" class="hint-text"></p>
-              <div class="btn-row">
-                <button id="btnDriveConnect" class="act-btn orange-solid compact" type="button">Connect Google Drive</button>
-                <button id="btnSettingsGoMeetings" class="act-btn compact" type="button">Open Meetings</button>
-              </div>
-              <div class="btn-row">
-                <button id="swSettingsAutoMeeting" class="act-btn compact" type="button" aria-pressed="false">Auto meeting notes: Off</button>
-                <button id="swSettingsMeetingPc" class="act-btn compact" type="button" aria-pressed="false">Write down PC sound: Off</button>
-                <button id="swSettingsDriveSave" class="act-btn compact" type="button" aria-pressed="false" hidden>Save notes to Drive: Off</button>
-                <button id="swSettingsDriveAll" class="act-btn compact" type="button" aria-pressed="false" hidden>Save dictations &amp; notes to Drive: Off</button>
-                <button id="swSettingsTelegram" class="act-btn compact" type="button" aria-pressed="false" hidden>Send notes to Telegram: Off</button>
-              </div>
-              <div class="panel-row">
-                <span id="settingsFolderText" class="hint-text"></span>
-                <button id="btnSettingsChooseFolder" class="act-btn compact" type="button">Choose folder</button>
-                <button id="btnSettingsNoFolder" class="act-btn compact" type="button">No folder</button>
-              </div>
-              <div class="btn-row">
-                <button id="swSettingsLearnVoice" class="act-btn compact" type="button" aria-pressed="false">Know my voice: Off</button>
-                <button id="btnSettingsForgetVoice" class="act-btn compact" type="button" hidden>Delete my voice</button>
+            <!-- 4. Pill and startup -->
+            <div class="settings-section" data-skey="pill">
+              <button class="settings-word" type="button" aria-expanded="false">
+                <span>Pill and startup</span>
+                <svg class="icon chevron-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="settings-rows">
+                <div class="option-row">
+                  <span class="option-label">Keep pill on screen</span>
+                  <button id="swShowPill" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Keep pill on screen"><span class="lk-switch-thumb"></span></button>
+                </div>
+                <div class="option-row">
+                  <span class="option-label">Beep when listening</span>
+                  <button id="swSounds" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Beep when listening"><span class="lk-switch-thumb"></span></button>
+                </div>
+                <div class="option-row">
+                  <span class="option-label">Start with Windows</span>
+                  <button id="swStartup" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Start with Windows"><span class="lk-switch-thumb"></span></button>
+                </div>
+                <div id="pillStage" class="pill-stage">
+                  <div id="smallBarPill" class="small-bar-pill" title="Drag preview pill">
+                    <span class="pill-dot" aria-hidden="true"></span>
+                    <span>Lekhani</span>
+                    <span class="pill-sep" aria-hidden="true">·</span>
+                    <span>Ready</span>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
 
-          <!-- 7. Data and about -->
-          <div class="settings-section" data-skey="more">
-            <button class="settings-word" type="button" aria-expanded="false">Data and about</button>
-            <div class="settings-rows">
-              <p id="settingsPrivacy" class="hint-text"></p>
-              <div class="btn-row">
-                <button id="swKeepHistory" class="act-btn compact" type="button" aria-pressed="true">Keep dictations on this PC: On</button>
-                <button id="btnForgetHistory" class="act-btn compact" type="button">Delete all history</button>
+            <!-- 5. Shortcuts -->
+            <div class="settings-section" data-skey="shortcuts">
+              <button class="settings-word" type="button" aria-expanded="false">
+                <span>Shortcuts</span>
+                <svg class="icon chevron-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="settings-rows">
+                <div class="option-row">
+                  <div class="option-label-group">
+                    <label class="option-label" for="setKeySelect">Dictation key</label>
+                    <span class="hint-text">A key such as Right Ctrl, a pair such as Ctrl+Win, or a side button of your mouse.</span>
+                  </div>
+                  <div class="btn-row">
+                    <select id="setKeySelect" class="field-select"></select>
+                    <button id="btnRecordKey" class="btn btn-normal" type="button" aria-pressed="false">Press a key…</button>
+                  </div>
+                </div>
+                <p class="hint-text">Click a shortcut field and press the new key combination. Backspace clears it.</p>
+                <div id="shortcutsList" class="shortcuts-list"></div>
+                <div id="fixedKeysList" class="shortcuts-list fixed-keys"></div>
               </div>
-              <div class="btn-row">
-                <button id="btnBackupSave" class="act-btn compact" type="button">Save a backup</button>
-                <button id="btnBackupLoad" class="act-btn compact" type="button">Load a backup</button>
+            </div>
+
+            <!-- 6. Meetings and Drive -->
+            <div class="settings-section" data-skey="drive">
+              <button class="settings-word" type="button" aria-expanded="false">
+                <span>Meetings and Drive</span>
+                <svg class="icon chevron-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="settings-rows">
+                <div class="option-row">
+                  <p id="settingsDriveText" class="hint-text"></p>
+                  <div class="btn-row">
+                    <button id="btnDriveConnect" class="btn btn-main" type="button">Connect Google Drive</button>
+                    <button id="btnSettingsGoMeetings" class="btn btn-normal" type="button">Open Meetings</button>
+                  </div>
+                </div>
+                <div class="option-row">
+                  <span class="option-label">Call notes</span>
+                  <button id="swSettingsAutoMeeting" class="btn btn-normal" type="button" aria-pressed="false">Call notes: Off</button>
+                </div>
+                <div class="option-row">
+                  <span class="option-label">Write down PC sound</span>
+                  <button id="swSettingsMeetingPc" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Write down PC sound"><span class="lk-switch-thumb"></span></button>
+                </div>
+                <div class="option-row" id="swSettingsDriveSaveRow" hidden>
+                  <span class="option-label">Save notes to Drive</span>
+                  <button id="swSettingsDriveSave" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Save notes to Drive" hidden><span class="lk-switch-thumb"></span></button>
+                </div>
+                <div class="option-row" id="swSettingsDriveAllRow" hidden>
+                  <span class="option-label">Save dictations &amp; notes to Drive</span>
+                  <button id="swSettingsDriveAll" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Save dictations and notes to Drive" hidden><span class="lk-switch-thumb"></span></button>
+                </div>
+                <div class="option-row" id="swSettingsTelegramRow" hidden>
+                  <span class="option-label">Send notes to Telegram</span>
+                  <button id="swSettingsTelegram" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Send notes to Telegram" hidden><span class="lk-switch-thumb"></span></button>
+                </div>
+                <div class="option-row">
+                  <span id="settingsFolderText" class="hint-text"></span>
+                  <div class="btn-row">
+                    <button id="btnSettingsChooseFolder" class="btn btn-normal" type="button">Choose folder</button>
+                    <button id="btnSettingsNoFolder" class="btn btn-quiet" type="button">No folder</button>
+                  </div>
+                </div>
+                <div class="option-row">
+                  <span class="option-label">Know my voice</span>
+                  <div class="btn-row">
+                    <button id="btnSettingsForgetVoice" class="btn btn-quiet btn-danger" type="button" hidden>Delete my voice</button>
+                    <button id="swSettingsLearnVoice" class="lk-switch" type="button" role="switch" aria-checked="false" aria-pressed="false" aria-label="Know my voice"><span class="lk-switch-thumb"></span></button>
+                  </div>
+                </div>
               </div>
-              <div class="btn-row">
-                <button id="btnShowGuide" class="act-btn compact" type="button">Show the guide</button>
-                <span id="settingsVersion" class="hint-tag tabular-nums"></span>
+            </div>
+
+            <!-- 7. Data and about -->
+            <div class="settings-section" data-skey="more">
+              <button class="settings-word" type="button" aria-expanded="false">
+                <span>Data and about</span>
+                <svg class="icon chevron-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="settings-rows">
+                <p id="settingsPrivacy" class="hint-text"></p>
+                <div class="option-row">
+                  <span class="option-label">Keep dictations on this PC</span>
+                  <button id="swKeepHistory" class="lk-switch" type="button" role="switch" aria-checked="true" aria-pressed="true" aria-label="Keep dictations on this PC"><span class="lk-switch-thumb"></span></button>
+                </div>
+                <div class="btn-row">
+                  <button id="btnBackupSave" class="btn btn-normal" type="button">Save a backup</button>
+                  <button id="btnBackupLoad" class="btn btn-normal" type="button">Load a backup</button>
+                  <button id="btnForgetHistory" class="btn btn-quiet btn-danger" type="button">Delete all history</button>
+                </div>
+                <div class="option-row about-row">
+                  <button id="btnShowGuide" class="btn btn-normal" type="button">Show the guide</button>
+                  <span id="settingsVersion" class="quiet-text tabular-nums"></span>
+                </div>
+                <div id="settingsCredits" class="credits-list"></div>
               </div>
-              <div id="settingsCredits" class="credits-list"></div>
             </div>
           </div>
         </div>
       </section>
     </main>
 
-    <!-- In-page confirmation sheet for irreversible actions (above bottom bar) -->
+    <!-- In-page confirmation dialog -->
     <div id="confirmOverlay" class="confirm-overlay" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMessage" hidden>
       <div class="confirm-box">
         <h2 id="confirmTitle" class="confirm-title"></h2>
         <p id="confirmMessage" class="confirm-message"></p>
         <div class="btn-row">
-          <button id="btnConfirmYes" class="act-btn orange-solid" type="button">Yes</button>
-          <button id="btnConfirmNo" class="act-btn solid dark-solid" type="button">Cancel</button>
+          <button id="btnConfirmYes" class="btn btn-danger-solid" type="button">Yes</button>
+          <button id="btnConfirmNo" class="btn btn-normal" type="button">Cancel</button>
         </div>
       </div>
     </div>
 
-    <!-- Calm single-button message bar -->
+    <!-- Calm notification bar -->
     <div id="calmToast" role="status" aria-live="polite" hidden>
       <span id="calmToastText"></span>
-      <button id="calmToastAction" class="act-btn orange-solid compact" type="button" hidden></button>
-      <button id="calmToastBtn" class="act-btn solid dark-solid compact" type="button">Okay</button>
+      <button id="calmToastAction" class="btn btn-soft btn-sm" type="button" hidden></button>
+      <button id="calmToastBtn" class="btn btn-quiet btn-sm" type="button">Okay</button>
     </div>
 
-    <!-- MENU OVERLAY (Ink drop + 8 coloured paper sheets) -->
+    <!-- MENU OVERLAY: folded two-leaf card -->
     <div id="menuOverlay" role="dialog" aria-modal="true" aria-label="Menu" aria-hidden="true">
-      <canvas id="menuInkCanvas" aria-hidden="true"></canvas>
+      <div id="menuBackdrop" class="menu-backdrop"></div>
       <div id="fanStage">
         <div id="fanDeck" role="navigation" aria-label="Pages"></div>
       </div>
     </div>
 
-    <div id="sheetGrow" aria-hidden="true"></div>
-    <canvas id="flyBurst" width="48" height="48" aria-hidden="true"></canvas>
-
-    <!-- SPEAK OVERLAY (Ink drop -> signal orange flood -> live words + level rings) -->
+    <!-- SPEAK OVERLAY -->
     <div id="speakOverlay" role="dialog" aria-modal="true" aria-label="Speaking" aria-hidden="true">
-      <canvas id="speakInkCanvas" aria-hidden="true"></canvas>
-      <div class="speak-content">
-        <div class="speak-top">
-          <span id="speakLabel" class="speak-label">Listening</span>
-          <span id="speakTimer" class="tabular-nums speak-timer">00:00</span>
-        </div>
-        <p id="speakLive" class="speak-live" aria-live="polite"></p>
-        <div class="btn-row">
-          <button id="btnSpeakCancel" class="act-btn dark-border" type="button">Throw away</button>
-          <button id="btnSpeakDone" class="act-btn solid dark-solid" type="button">Stop and write</button>
+      <div class="speak-inner">
+        <div class="speak-content">
+          <div class="speak-top">
+            <span id="speakLabel" class="speak-label">Listening</span>
+            <span id="speakTimer" class="tabular-nums speak-timer">00:00</span>
+          </div>
+          <div id="speakLiveWrap" class="speak-live-wrap">
+            <p id="speakLive" class="speak-live" aria-live="polite"></p>
+          </div>
+          <div id="speakBars" class="speak-bars" aria-label="Voice activity"></div>
+          <div class="btn-row speak-actions">
+            <button id="btnSpeakCancel" class="btn btn-normal" type="button">Cancel</button>
+            <button id="btnSpeakDone" class="btn btn-main" type="button">Done</button>
+          </div>
         </div>
       </div>
     </div>
 
-    <!-- BOTTOM BAR: ALWAYS VISIBLE, IN FRONT OF EVERYTHING -->
+    <!-- PERSISTENT BOTTOM BAR -->
     <footer id="bottomBar">
-      <button id="btnMenu" class="bar-link" type="button" aria-expanded="false" aria-controls="menuOverlay">Menu</button>
-      <button id="btnSpeak" type="button" aria-pressed="false">Speak</button>
-      <button id="btnToday" class="bar-link" type="button">Today</button>
+      <div class="bottom-bar-inner">
+        <div class="bar-slot bar-left">
+          <button id="btnMenu" class="bar-btn" type="button" aria-expanded="false" aria-controls="menuOverlay"><svg id="btnMenuIcon" class="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span id="btnMenuLabel">Menu</span></button>
+        </div>
+        <div class="bar-slot bar-center">
+          <button id="btnSpeak" class="speak-fab" type="button" aria-pressed="false" aria-label="Speak"><svg class="icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg></button>
+        </div>
+        <div class="bar-slot bar-right">
+          <button id="btnToday" class="bar-btn" type="button"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg><span id="btnTodayLabel">Today</span></button>
+        </div>
+      </div>
     </footer>
   </div>
 

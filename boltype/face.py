@@ -29,7 +29,7 @@ PAGE_MAP = {
     "Settings": "settings",
 }
 VALID_PAGES = {"home", "today", "meetings", "notes", "words", "style", "insights", "settings"}
-PAGE_BG = "#F6F3EC"
+PAGE_BG, PAGE_BG_DARK = "#F7F8F5", "#101816"  # as in page/style.css, so nothing flashes while the page loads
 HISTORY_LIMIT = 400
 DELETED_LIMIT = 50
 SEND_INTERVAL_MS = 80
@@ -198,7 +198,8 @@ class Face(QWidget):
         self.setMinimumSize(760, 480)
         self.resize(min(1100, area.width() - 40), min(760, area.height() - 60))
         palette = self.palette()
-        palette.setColor(QPalette.Window, QColor(PAGE_BG))
+        dark = self.store["theme"] == "dark" or (self.store["theme"] != "light" and QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark)
+        palette.setColor(QPalette.Window, QColor(PAGE_BG_DARK if dark else PAGE_BG))
         self.setPalette(palette)
         self.setAutoFillBackground(True)
 

@@ -35,16 +35,21 @@
   }
 
   // ---------------- CONSTANTS & STATE ----------------
+  // DOM order of .fan-sheet in #fanDeck strictly follows PAGES order 0..7.
   const PAGES = [
-    { id: 'home',     name: 'Home',     bg: '#F6F3EC', fg: '#16181D', dark: false, sheetText: '#16181D', neutral: true },
-    { id: 'today',    name: 'Today',    bg: '#173B8F', fg: '#F6F3EC', dark: true,  sheetText: '#F6F3EC', neutral: false },
-    { id: 'meetings', name: 'Meetings', bg: '#114B32', fg: '#F6F3EC', dark: true,  sheetText: '#F6F3EC', neutral: false },
-    { id: 'notes',    name: 'Notes',    bg: '#F2C94C', fg: '#16181D', dark: false, sheetText: '#16181D', neutral: false },
-    { id: 'words',    name: 'My words', bg: '#F6F3EC', fg: '#16181D', dark: false, sheetBg: '#F04E23', sheetText: '#16181D', neutral: true },
-    { id: 'style',    name: 'Style',    bg: '#9B1C1C', fg: '#F6F3EC', dark: true,  sheetText: '#F6F3EC', neutral: false },
-    { id: 'insights', name: 'Insights', bg: '#F6F3EC', fg: '#16181D', dark: false, sheetText: '#16181D', neutral: true },
-    { id: 'settings', name: 'Settings', bg: '#16181D', fg: '#F6F3EC', dark: true,  sheetText: '#F6F3EC', neutral: true }
+    { id: 'home',     name: 'Home',     icon: 'home',     desc: 'Your latest dictation and quick actions' },
+    { id: 'today',    name: 'Today',    icon: 'today',    desc: 'Everything you spoke since morning' },
+    { id: 'meetings', name: 'Meetings', icon: 'meetings', desc: 'Transcripts and summaries from calls' },
+    { id: 'notes',    name: 'Notes',    icon: 'notes',    desc: 'Saved dictations and longer drafts' },
+    { id: 'words',    name: 'My words', icon: 'words',    desc: 'Names, terms, and mixed-language phrases' },
+    { id: 'style',    name: 'Style',    icon: 'style',    desc: 'Tone, punctuation, and formatting rules' },
+    { id: 'insights', name: 'Insights', icon: 'insights', desc: 'Speaking pace, languages, and time saved' },
+    { id: 'settings', name: 'Settings', icon: 'settings', desc: 'Microphone, shortcuts, and Windows startup' }
   ];
+
+  // Visual menu order for keyboard navigation (two columns of 4)
+  const MENU_COL_LEFT = [0, 1, 3, 2];  // Home, Today, Notes, Meetings
+  const MENU_COL_RIGHT = [4, 5, 6, 7]; // My words, Style, Insights, Settings
 
   const PAGE_ID_TO_IDX = {};
   PAGES.forEach((p, i) => { PAGE_ID_TO_IDX[p.id] = i; });
@@ -107,8 +112,11 @@
   let prevPhase = 'idle';
   let liveWords = '';
   let currentLevel = 0;
-  let speakStartedAt = 0; // timestamp ms anchored from state.seconds
+  let speakStartedAt = 0;
   let speakTimerInt = null;
+  let speakBarsRaf = null;
+  let speakBarsLastDraw = 0;
+  let speakBarsPhase = 0;
   let meetingTimerInt = null;
   let meetingStartedAt = 0;
   let micDecayTimer = null;
@@ -122,21 +130,20 @@
   let homeSelectedWordIdx = -1;
   let homeFullEditOpen = false;
   let homeRetryOpen = false;
+  let homeMoreOpen = false;
   let homeRenderedText = null;
   let statusTimers = {};
 
   // Today UI state
-  let todayViewMode = 'clock'; // 'clock' | 'list'
+  let todayViewMode = 'list'; // 'list' | 'focus'
   let todaySelectedDay = '';
   let todaySelectedId = null;
   let todayListLimit = 40;
   let todayCorrectOpen = false;
   let todayRetryOpen = false;
+  let todayListCorrectId = null;
   let todayListRetryId = null;
-  let clockRotation = 0;
-  let isDraggingClock = false;
-  let dragLastY = 0;
-  let dragMoved = false;
+  let todayListMoreId = null;
 
   // Meetings UI state
   let activeMeetingTab = 'summary';
@@ -148,14 +155,13 @@
   let meetingFolderBarOpen = false;
   let meetingAgainOpen = false;
   let meetingAskOpen = false;
+  let meetingMoreOpen = false;
   let missChoicesOpen = false;
   let missSheetOpen = false;
   let lastMeetingId = null;
 
   // Notes UI state
   let activeNoteId = null;
-  let lastThrownNoteId = null;
-  let noteEditorOpen = false;
   let noteSearchQuery = '';
   let awaitingNewNote = false;
   let awaitingNewNoteForTalk = false;
@@ -165,30 +171,11 @@
   let activeWordsTab = 'names';
   let editingWordRow = null; // { kind, index }
 
+  // Style UI state
+  let stylePreviewId = null;
+
   // Insights UI state
   let activeRingDay = '';
-
-  // Active rAF handles so we can stop them all on hide
-  const rafIds = {
-    menu: null,
-    speakFlood: null,
-    speakRings: null,
-    inkLine: null,
-    clock: null,
-    wave: null,
-    look: null,
-    noteInk: null,
-    flyBurst: null
-  };
-
-  function cancelAllRafs() {
-    Object.keys(rafIds).forEach((k) => {
-      if (rafIds[k] !== null) {
-        cancelAnimationFrame(rafIds[k]);
-        rafIds[k] = null;
-      }
-    });
-  }
 
   // Autosave manager (700ms debounce + flush on leave)
   const autosavers = {};
@@ -222,13 +209,13 @@
     return !!autosavers[key];
   }
 
-  // ---------------- DOM HELPERS ----------------
+  // ---------------- DOM & SVG HELPERS ----------------
   function $(id) {
     return document.getElementById(id);
   }
 
-  function clearEl(el) {
-    while (el && el.firstChild) el.removeChild(el.firstChild);
+  function clearEl(node) {
+    while (node && node.firstChild) node.removeChild(node.firstChild);
   }
 
   function el(tag, className, text) {
@@ -236,6 +223,60 @@
     if (className) node.className = className;
     if (text !== undefined && text !== null) node.textContent = String(text);
     return node;
+  }
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const ICON_PATHS = {
+    menu: ['M4 7h16', 'M4 12h16', 'M4 17h16'],
+    close: ['M6 6l12 12', 'M18 6L6 18'],
+    mic: ['M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z', 'M5 11a7 7 0 0 0 14 0', 'M12 18v3', 'M9 21h6'],
+    home: ['M3 10.5L12 3l9 7.5', 'M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5'],
+    today: ['M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z', 'M16 3v4', 'M8 3v4', 'M3 10h18'],
+    notes: ['M6 3h9l4 4v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z', 'M14 3v5h5', 'M9 13h6', 'M9 17h4'],
+    meetings: ['M16 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1', 'M9 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M22 19v-1a4 4 0 0 0-3-3.87', 'M16 4.13a3 3 0 0 1 0 5.74'],
+    words: ['M4 5a2 2 0 0 1 2-2h5a3 3 0 0 1 3 3v14a2 2 0 0 0-2-2H4V5z', 'M20 5a2 2 0 0 0-2-2h-5a3 3 0 0 0-3 3v14a2 2 0 0 1 2-2h8V5z'],
+    style: ['M4 6h4', 'M12 6h8', 'M8 4v4', 'M4 12h10', 'M18 12h2', 'M16 10v4', 'M4 18h6', 'M14 18h6', 'M10 16v4'],
+    insights: ['M5 20v-6', 'M12 20V4', 'M19 20v-10'],
+    settings: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.39 1.26 1 1.51H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z'],
+    chevronDown: ['M6 9l6 6 6-6'],
+    mail: ['M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z', 'M3 7l9 6 9-6'],
+    email: ['M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z', 'M3 7l9 6 9-6'],
+    chat: ['M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4V5z'],
+    work: ['M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7z', 'M9 5V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1'],
+    other: ['M4 4h6v6H4z', 'M14 4h6v6h-6z', 'M4 14h6v6H4z', 'M14 14h6v6h-6z']
+  };
+
+  function svgIcon(name, className) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('width', '20');
+    svg.setAttribute('height', '20');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.5');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', className ? ('icon ' + className) : 'icon');
+    const paths = ICON_PATHS[name] || ICON_PATHS.other;
+    paths.forEach((d) => {
+      const p = document.createElementNS(SVG_NS, 'path');
+      p.setAttribute('d', d);
+      svg.appendChild(p);
+    });
+    return svg;
+  }
+
+  function setMenuBtnIcon(name) {
+    const svg = $('btnMenuIcon');
+    if (!svg) return;
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    const paths = ICON_PATHS[name] || ICON_PATHS.menu;
+    paths.forEach((d) => {
+      const p = document.createElementNS(SVG_NS, 'path');
+      p.setAttribute('d', d);
+      svg.appendChild(p);
+    });
   }
 
   function formatClock(totalSeconds) {
@@ -268,36 +309,10 @@
     const parts = iso.split('-').map(Number);
     const d = new Date(parts[0], parts[1] - 1, parts[2]);
     try {
-      return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' });
+      return d.toLocaleDateString(undefined, { weekday: 'short' });
     } catch (_) {
       return iso.slice(5);
     }
-  }
-
-  function normAngle(a) {
-    let res = a % (Math.PI * 2);
-    if (res > Math.PI) res -= Math.PI * 2;
-    if (res < -Math.PI) res += Math.PI * 2;
-    return res;
-  }
-
-  function entryAngle(entry, idx, count) {
-    if (entry && typeof entry.time === 'string' && /^\d{2}:\d{2}/.test(entry.time)) {
-      const hh = Number(entry.time.slice(0, 2));
-      const mm = Number(entry.time.slice(3, 5));
-      if (!Number.isNaN(hh) && !Number.isNaN(mm)) {
-        const dayFrac = (hh * 60 + mm) / 1440;
-        return dayFrac * Math.PI * 2 - Math.PI / 2;
-      }
-    }
-    return count > 0 ? (idx / count) * Math.PI * 2 - Math.PI / 2 : 0;
-  }
-
-  function stableRot(id) {
-    const s = String(id || '');
-    let h = 0;
-    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
-    return ((Math.abs(h) % 5) - 2) * 1.4;
   }
 
   function setStatus(elNode, text, timerRefName) {
@@ -328,7 +343,20 @@
     return b ? (t + '\n' + b) : t;
   }
 
-  // ---------------- THEME & COLORS ----------------
+  function toggleSwitchBtn(btn, on) {
+    if (!btn) return;
+    const isOn = !!on;
+    btn.setAttribute('aria-checked', String(isOn));
+    btn.setAttribute('aria-pressed', String(isOn));
+  }
+
+  function applySentenceSizeClass(node, text) {
+    const len = String(text || '').length;
+    node.classList.toggle('len-long', len > 200 && len <= 600);
+    node.classList.toggle('len-very-long', len > 600);
+  }
+
+  // ---------------- THEME ----------------
   function effectiveDark() {
     const theme = state.settings && state.settings.theme;
     if (theme === 'dark') return true;
@@ -336,47 +364,17 @@
     return !!darkSchemeMQ.matches;
   }
 
-  function pageColors(idx) {
-    const p = PAGES[idx] || PAGES[0];
-    if (p.id === 'settings') {
-      return effectiveDark() ? { bg: '#16181D', fg: '#F6F3EC', dark: true } : { bg: '#F6F3EC', fg: '#16181D', dark: false };
-    }
-    return { bg: p.bg, fg: p.fg, dark: p.dark };
+  function applyPagePalette() {
+    document.documentElement.classList.toggle('dark', effectiveDark());
   }
 
   const app = $('app');
-  const bottomBar = $('bottomBar');
   const btnMenu = $('btnMenu');
+  const btnMenuLabel = $('btnMenuLabel');
   const btnSpeak = $('btnSpeak');
   const btnToday = $('btnToday');
 
-  function syncBarColor() {
-    bottomBar.classList.toggle('overlay-active', menuOpen || speakOpen);
-    if (menuOpen) {
-      bottomBar.style.color = '#F6F3EC';
-    } else if (speakOpen) {
-      bottomBar.style.color = '#16181D';
-    } else {
-      bottomBar.style.color = pageColors(currentPage).fg;
-    }
-  }
-
-  function applyPagePalette() {
-    const c = pageColors(currentPage);
-    app.style.setProperty('--bg', c.bg);
-    app.style.setProperty('--fg', c.fg);
-    app.style.setProperty('--scroll-thumb', c.dark ? 'rgba(246, 243, 236, 0.35)' : 'rgba(22, 24, 29, 0.35)');
-    app.style.setProperty('--scroll-thumb-hover', c.dark ? 'rgba(246, 243, 236, 0.55)' : 'rgba(22, 24, 29, 0.55)');
-    document.body.style.background = c.bg;
-    document.body.style.color = c.fg;
-    const settingsPage = $('page-settings');
-    if (settingsPage) {
-      settingsPage.classList.toggle('is-light', !effectiveDark());
-    }
-    syncBarColor();
-  }
-
-  // ---------------- TOAST (CALM MESSAGE BAR) ----------------
+  // ---------------- TOAST ----------------
   const calmToast = $('calmToast');
   const calmToastText = $('calmToastText');
   const calmToastAction = $('calmToastAction');
@@ -396,7 +394,7 @@
   function showToast(msg, opts) {
     const o = opts || {};
     calmToastText.textContent = String(msg || '');
-    calmToast.classList.toggle('is-good', !o.bad);
+    calmToast.classList.toggle('is-bad', !!o.bad);
     toastActionFn = typeof o.onAction === 'function' ? o.onAction : null;
     if (toastActionFn && o.actionLabel) {
       calmToastAction.textContent = o.actionLabel;
@@ -456,38 +454,43 @@
   btnConfirmYes.addEventListener('click', () => closeConfirm(true));
   btnConfirmNo.addEventListener('click', () => closeConfirm(false));
 
-  // ---------------- NAVIGATION & MENU FAN ----------------
+  // ---------------- NAVIGATION & FOLDED MENU CARD ----------------
   const menuOverlay = $('menuOverlay');
-  const menuInkCanvas = $('menuInkCanvas');
+  const menuBackdrop = $('menuBackdrop');
   const fanDeck = $('fanDeck');
-  const sheetGrow = $('sheetGrow');
 
   function buildFanSheets() {
     clearEl(fanDeck);
+    // Background leaves for the two-leaf folded card
+    const leftLeaf = el('div', 'menu-leaf-bg menu-leaf-left');
+    leftLeaf.setAttribute('aria-hidden', 'true');
+    const rightLeaf = el('div', 'menu-leaf-bg menu-leaf-right');
+    rightLeaf.setAttribute('aria-hidden', 'true');
+    fanDeck.appendChild(leftLeaf);
+    fanDeck.appendChild(rightLeaf);
+
+    const hWrite = el('div', 'menu-group-head', 'Write');
+    hWrite.dataset.group = 'write';
+    hWrite.setAttribute('aria-hidden', 'true');
+    const hYours = el('div', 'menu-group-head', 'Make it yours');
+    hYours.dataset.group = 'yours';
+    hYours.setAttribute('aria-hidden', 'true');
+    fanDeck.appendChild(hWrite);
+    fanDeck.appendChild(hYours);
+
+    // Menu buttons MUST stay in exact PAGES order 0..7 in DOM; CSS grid arranges the groups.
     PAGES.forEach((p, i) => {
       const sheet = el('button', 'fan-sheet');
       sheet.type = 'button';
       sheet.dataset.pageIdx = String(i);
-      const rot = (i - 3.5) * 2.3;
-      const lift = Math.abs(i - 3.5) * 5;
-      sheet.style.background = p.sheetBg || p.bg;
-      sheet.style.color = p.sheetText;
-      sheet.style.transform = 'rotate(' + rot + 'deg) translateY(' + lift + 'px)';
-      sheet.appendChild(el('span', 'fan-sheet-num', '0' + (i + 1)));
-      sheet.appendChild(el('span', 'fan-sheet-name', p.name));
+      sheet.appendChild(svgIcon(p.icon, 'fan-sheet-icon'));
+      const copy = el('span', 'fan-sheet-copy');
+      copy.appendChild(el('span', 'fan-sheet-name', p.name));
+      copy.appendChild(el('span', 'fan-sheet-desc', p.desc));
+      sheet.appendChild(copy);
       sheet.addEventListener('click', () => {
-        if (i === currentPage) {
-          closeMenu();
-          return;
-        }
-        const targetBg = pageColors(i).bg;
-        if (!prefersReduced() && !document.hidden) {
-          sheetGrow.style.background = targetBg;
-          sheetGrow.classList.add('active');
-          setTimeout(() => sheetGrow.classList.remove('active'), 320);
-        }
-        closeMenu();
-        goToPage(i);
+        closeMenu(false);
+        if (i !== currentPage) goToPage(i);
       });
       fanDeck.appendChild(sheet);
     });
@@ -496,85 +499,45 @@
 
   function syncFanCurrent() {
     const sheets = fanDeck.querySelectorAll('.fan-sheet');
-    sheets.forEach((s, i) => {
-      s.classList.toggle('is-current', i === currentPage);
-      if (i === currentPage) s.setAttribute('aria-current', 'page');
+    sheets.forEach((s) => {
+      const idx = Number(s.dataset.pageIdx);
+      const isCur = idx === currentPage;
+      s.classList.toggle('is-current', isCur);
+      if (isCur) s.setAttribute('aria-current', 'page');
       else s.removeAttribute('aria-current');
     });
-  }
-
-  function runMenuInkDrop() {
-    const ctx = menuInkCanvas.getContext('2d');
-    const dpr = window.devicePixelRatio || 1;
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    menuInkCanvas.width = Math.max(1, Math.floor(w * dpr));
-    menuInkCanvas.height = Math.max(1, Math.floor(h * dpr));
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    if (prefersReduced() || document.hidden) {
-      ctx.fillStyle = '#16181D';
-      ctx.fillRect(0, 0, w, h);
-      return;
-    }
-
-    const rect = btnMenu.getBoundingClientRect();
-    const ox = rect.left + rect.width / 2;
-    const oy = rect.top + rect.height / 2;
-    const maxR = Math.hypot(w, h) * 1.05;
-    const t0 = performance.now();
-
-    function step(now) {
-      if (!menuOpen || document.hidden) {
-        rafIds.menu = null;
-        return;
-      }
-      const p = Math.max(0, Math.min(1, (now - t0) / 360));
-      const ease = 1 - Math.pow(1 - p, 3);
-      ctx.clearRect(0, 0, w, h);
-      ctx.fillStyle = '#16181D';
-      ctx.beginPath();
-      ctx.arc(ox, oy, 10 + ease * maxR, 0, Math.PI * 2);
-      ctx.fill();
-      if (p < 1) rafIds.menu = requestAnimationFrame(step);
-      else rafIds.menu = null;
-    }
-    if (rafIds.menu !== null) cancelAnimationFrame(rafIds.menu);
-    rafIds.menu = requestAnimationFrame(step);
+    btnToday.classList.toggle('is-current', currentPage === PAGE_ID_TO_IDX.today && !menuOpen);
   }
 
   function openMenu() {
     menuOpen = true;
     syncFanCurrent();
+    app.classList.add('menu-open');
     menuOverlay.classList.add('open');
     menuOverlay.setAttribute('aria-hidden', 'false');
-    btnMenu.textContent = 'Close';
+    btnMenuLabel.textContent = 'Close';
+    setMenuBtnIcon('close');
     btnMenu.setAttribute('aria-expanded', 'true');
-    syncBarColor();
-    runMenuInkDrop();
-    const curSheet = fanDeck.querySelectorAll('.fan-sheet')[currentPage];
+    const curSheet = fanDeck.querySelector('.fan-sheet[data-page-idx="' + currentPage + '"]');
     if (curSheet) curSheet.focus();
   }
 
-  function closeMenu() {
+  function closeMenu(returnFocus) {
     if (!menuOpen) return;
     menuOpen = false;
+    app.classList.remove('menu-open');
     menuOverlay.classList.remove('open');
     menuOverlay.setAttribute('aria-hidden', 'true');
-    btnMenu.textContent = 'Menu';
+    btnMenuLabel.textContent = 'Menu';
+    setMenuBtnIcon('menu');
     btnMenu.setAttribute('aria-expanded', 'false');
-    if (rafIds.menu !== null) {
-      cancelAnimationFrame(rafIds.menu);
-      rafIds.menu = null;
-    }
-    syncBarColor();
+    syncFanCurrent();
+    if (returnFocus !== false) btnMenu.focus();
   }
 
   function goToPage(idx) {
     flushAllAutosaves();
-    if (noteEditorOpen && idx !== PAGE_ID_TO_IDX.notes) {
-      closeNoteEditor(false);
-    }
+    closeAllMoreMenus();
     currentPage = ((idx % PAGES.length) + PAGES.length) % PAGES.length;
     applyPagePalette();
     syncFanCurrent();
@@ -586,104 +549,137 @@
     renderCurrentPage();
   }
 
+  function closeAllMoreMenus() {
+    homeMoreOpen = false;
+    const hm = $('homeMoreMenu');
+    if (hm) hm.hidden = true;
+    const hb = $('btnHomeMore');
+    if (hb) hb.setAttribute('aria-expanded', 'false');
+
+    meetingMoreOpen = false;
+    const mm = $('meetingMoreMenu');
+    if (mm) mm.hidden = true;
+    const mb = $('btnMeetingMore');
+    if (mb) mb.setAttribute('aria-expanded', 'false');
+
+    if (todayListMoreId !== null) {
+      todayListMoreId = null;
+      document.querySelectorAll('.td-more-menu').forEach((m) => { m.hidden = true; });
+      document.querySelectorAll('.td-more-btn').forEach((b) => { b.setAttribute('aria-expanded', 'false'); });
+    }
+  }
+
+  fanDeck.addEventListener('keydown', (e) => {
+    if (!menuOpen) return;
+    const active = document.activeElement;
+    if (!active || !active.classList.contains('fan-sheet')) return;
+    const idx = Number(active.dataset.pageIdx);
+    const inLeft = MENU_COL_LEFT.indexOf(idx);
+    const inRight = MENU_COL_RIGHT.indexOf(idx);
+    let nextIdx = null;
+
+    if (e.key === 'ArrowDown') {
+      if (inLeft !== -1) nextIdx = MENU_COL_LEFT[(inLeft + 1) % MENU_COL_LEFT.length];
+      else if (inRight !== -1) nextIdx = MENU_COL_RIGHT[(inRight + 1) % MENU_COL_RIGHT.length];
+    } else if (e.key === 'ArrowUp') {
+      if (inLeft !== -1) nextIdx = MENU_COL_LEFT[(inLeft - 1 + MENU_COL_LEFT.length) % MENU_COL_LEFT.length];
+      else if (inRight !== -1) nextIdx = MENU_COL_RIGHT[(inRight - 1 + MENU_COL_RIGHT.length) % MENU_COL_RIGHT.length];
+    } else if (e.key === 'ArrowRight' && inLeft !== -1) {
+      nextIdx = MENU_COL_RIGHT[inLeft];
+    } else if (e.key === 'ArrowLeft' && inRight !== -1) {
+      nextIdx = MENU_COL_LEFT[inRight];
+    } else if (e.key === 'Home') {
+      nextIdx = MENU_COL_LEFT[0];
+    } else if (e.key === 'End') {
+      nextIdx = MENU_COL_RIGHT[MENU_COL_RIGHT.length - 1];
+    }
+
+    if (nextIdx !== null) {
+      e.preventDefault();
+      const target = fanDeck.querySelector('.fan-sheet[data-page-idx="' + nextIdx + '"]');
+      if (target) target.focus();
+    }
+  });
+
+  menuBackdrop.addEventListener('click', () => closeMenu(true));
+
   btnMenu.addEventListener('click', () => {
-    if (menuOpen) closeMenu();
+    if (menuOpen) closeMenu(true);
     else openMenu();
   });
 
   btnToday.addEventListener('click', () => {
-    if (menuOpen) closeMenu();
+    if (menuOpen) closeMenu(false);
     goToPage(PAGE_ID_TO_IDX.today);
+  });
+
+  $('btnBrandHome').addEventListener('click', () => {
+    if (menuOpen) closeMenu(false);
+    goToPage(PAGE_ID_TO_IDX.home);
   });
 
   buildFanSheets();
 
   // ---------------- SPEAK OVERLAY (STRICTLY FOLLOWS state.phase) ----------------
   const speakOverlay = $('speakOverlay');
-  const speakInkCanvas = $('speakInkCanvas');
   const speakLabel = $('speakLabel');
   const speakTimerEl = $('speakTimer');
   const speakLive = $('speakLive');
-  const flyBurst = $('flyBurst');
+  const speakLiveWrap = $('speakLiveWrap');
+  const speakBars = $('speakBars');
+  const BAR_COUNT = 48;
+  const barEls = [];
 
-  let speakFloodProgress = 0; // 0 = closed, 1 = open
+  for (let i = 0; i < BAR_COUNT; i++) {
+    const bar = el('span', 'voice-bar is-idle');
+    speakBars.appendChild(bar);
+    barEls.push(bar);
+  }
 
-  function drawSpeakCanvas(radiusOverride) {
-    const ctx = speakInkCanvas.getContext('2d');
-    const dpr = window.devicePixelRatio || 1;
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    if (speakInkCanvas.width !== Math.floor(w * dpr) || speakInkCanvas.height !== Math.floor(h * dpr)) {
-      speakInkCanvas.width = Math.max(1, Math.floor(w * dpr));
-      speakInkCanvas.height = Math.max(1, Math.floor(h * dpr));
-    }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
-    const rBtn = btnSpeak.getBoundingClientRect();
-    const cx = rBtn.left + rBtn.width / 2;
-    const cy = rBtn.top + rBtn.height / 2;
-    const maxR = Math.hypot(w, h) * 1.05;
-    const r = radiusOverride !== undefined ? radiusOverride : maxR * speakFloodProgress;
-
-    if (r > 0.5) {
-      ctx.fillStyle = '#F04E23';
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Draw subtle ink rings reacting to loudness when flood is open and listening
-    if (speakOpen && speakFloodProgress >= 0.99 && (state.phase === 'recording' || state.phase === 'free')) {
-      const rx = w * 0.5;
-      const ry = h * 0.44;
-      const base = Math.min(w, h) * 0.14;
-      const lvl = Math.max(0, Math.min(1, currentLevel));
-      ctx.strokeStyle = 'rgba(22, 24, 29, 0.22)';
-      ctx.lineWidth = 2;
-      for (let i = 0; i < 4; i++) {
-        const ringR = base + i * 32 + lvl * (28 + i * 16);
-        ctx.beginPath();
-        ctx.arc(rx, ry, ringR, 0, Math.PI * 2);
-        ctx.stroke();
-      }
+  function paintSpeakBarsIdle() {
+    for (let i = 0; i < barEls.length; i++) {
+      barEls[i].style.transform = 'scaleY(0.12)';
+      barEls[i].classList.add('is-idle');
     }
   }
 
-  function animateSpeakFlood(expanding, onDone) {
-    if (rafIds.speakFlood !== null) {
-      cancelAnimationFrame(rafIds.speakFlood);
-      rafIds.speakFlood = null;
+  function stopSpeakBars() {
+    if (speakBarsRaf !== null) {
+      cancelAnimationFrame(speakBarsRaf);
+      speakBarsRaf = null;
     }
-    if (prefersReduced() || document.hidden) {
-      speakFloodProgress = expanding ? 1 : 0;
-      drawSpeakCanvas();
-      if (onDone) onDone();
+  }
+
+  function startSpeakBars() {
+    if (speakBarsRaf !== null || prefersReduced() || document.hidden) {
+      if (prefersReduced()) paintSpeakBarsIdle();
       return;
     }
-    const startP = speakFloodProgress;
-    const endP = expanding ? 1 : 0;
-    const t0 = performance.now();
+    speakBars.classList.remove('is-settled');
+    speakBarsLastDraw = 0;
 
-    function step(now) {
-      if (document.hidden) {
-        speakFloodProgress = endP;
-        rafIds.speakFlood = null;
-        if (onDone) onDone();
+    function tick(now) {
+      const listening = state.phase === 'recording' || state.phase === 'free';
+      if (!speakOpen || !listening || document.hidden || prefersReduced()) {
+        speakBarsRaf = null;
         return;
       }
-      const p = Math.max(0, Math.min(1, (now - t0) / 360));
-      const ease = 1 - Math.pow(1 - p, 3);
-      speakFloodProgress = startP + (endP - startP) * ease;
-      drawSpeakCanvas();
-      if (p < 1) {
-        rafIds.speakFlood = requestAnimationFrame(step);
-      } else {
-        rafIds.speakFlood = null;
-        if (onDone) onDone();
+      if (now - speakBarsLastDraw >= 50) {
+        speakBarsLastDraw = now;
+        speakBarsPhase += 0.35;
+        const lvl = Math.max(0, Math.min(1, currentLevel));
+        for (let i = 0; i < barEls.length; i++) {
+          const wave = 0.55 + 0.45 * Math.sin(i * 0.45 + speakBarsPhase) * Math.cos(i * 0.17 - speakBarsPhase * 0.5);
+          const scale = 0.12 + lvl * 0.88 * wave;
+          const bar = barEls[i];
+          bar.style.transform = 'scaleY(' + scale.toFixed(3) + ')';
+          if (scale > 0.22) bar.classList.remove('is-idle');
+          else bar.classList.add('is-idle');
+        }
       }
+      speakBarsRaf = requestAnimationFrame(tick);
     }
-    rafIds.speakFlood = requestAnimationFrame(step);
+    speakBarsRaf = requestAnimationFrame(tick);
   }
 
   function startSpeakTimer() {
@@ -709,15 +705,14 @@
     const isListening = phase === 'recording' || phase === 'free';
     const isWorking = phase === 'working';
 
-    // Bottom bar Speak button strictly follows phase
+    // Bottom bar round mic button strictly follows phase (keeps SVG icon intact)
     btnSpeak.classList.toggle('is-listening', isListening);
     btnSpeak.classList.toggle('is-working', isWorking);
     btnSpeak.setAttribute('aria-pressed', String(isListening));
     btnSpeak.setAttribute('aria-busy', String(isWorking));
+    btnSpeak.setAttribute('aria-label', isListening ? 'Stop' : isWorking ? 'Writing…' : 'Speak');
     btnSpeak.disabled = isWorking;
-    btnSpeak.textContent = isListening ? 'Stop' : isWorking ? 'Writing…' : 'Speak';
 
-    // Anchor timer when entering recording/free or receiving updated seconds
     if (isListening) {
       if (prevPhase !== 'recording' && prevPhase !== 'free') {
         speakStartedAt = Date.now() - (Number(state.seconds) || 0) * 1000;
@@ -727,40 +722,42 @@
       stopSpeakTimer();
     }
 
-    // Overlay only opens when Speak was pressed in the page
     const shouldShowOverlay = speakRequestedFromPage && (isListening || isWorking);
     if (shouldShowOverlay && !speakOpen) {
-      if (menuOpen) closeMenu();
+      if (menuOpen) closeMenu(false);
       speakOpen = true;
       speakOverlay.classList.add('open');
       speakOverlay.setAttribute('aria-hidden', 'false');
-      syncBarColor();
-      animateSpeakFlood(true);
     } else if (!shouldShowOverlay && speakOpen) {
       speakOpen = false;
-      animateSpeakFlood(false, () => {
-        speakOverlay.classList.remove('open');
-        speakOverlay.setAttribute('aria-hidden', 'true');
-        syncBarColor();
-      });
+      stopSpeakBars();
+      paintSpeakBarsIdle();
+      speakBars.classList.remove('is-settled');
+      speakOverlay.classList.remove('open');
+      speakOverlay.setAttribute('aria-hidden', 'true');
     }
 
     if (speakOpen) {
       speakLabel.textContent = isWorking ? 'Writing…' : phase === 'free' ? 'Listening (hands-free)' : 'Listening';
+      speakLabel.classList.toggle('is-working', isWorking);
       $('btnSpeakDone').disabled = isWorking;
       $('btnSpeakCancel').disabled = isWorking;
       speakLive.textContent = liveWords;
+      speakLiveWrap.scrollTop = speakLiveWrap.scrollHeight;
+      if (isWorking) {
+        stopSpeakBars();
+        speakBars.classList.add('is-settled');
+      } else if (isListening) {
+        startSpeakBars();
+      }
     }
 
-    // If we just finished a dictation started from page, show newest entry on Home with ink line
     const topId = state.history && state.history[0] ? state.history[0].id : null;
     if (phase === 'idle' || phase === 'note') {
       if (awaitingNewEntry && topId !== null && topId !== prevTopEntryId) {
         awaitingNewEntry = false;
         speakRequestedFromPage = false;
         goToPage(PAGE_ID_TO_IDX.home);
-        playInkLine();
-        launchFlyBurst();
       } else if (prevPhase === 'working' || prevPhase === 'recording' || prevPhase === 'free') {
         speakRequestedFromPage = false;
         awaitingNewEntry = false;
@@ -770,61 +767,11 @@
     prevPhase = phase;
   }
 
-  function launchFlyBurst() {
-    if (prefersReduced() || document.hidden) return;
-    const ctx = flyBurst.getContext('2d');
-    ctx.clearRect(0, 0, 48, 48);
-    ctx.strokeStyle = '#16181D';
-    ctx.lineWidth = 2.4;
-    ctx.lineCap = 'round';
-    for (let r = 0; r < 10; r++) {
-      const a = (r / 10) * Math.PI * 2;
-      const len = 10 + (r % 3) * 5;
-      ctx.beginPath();
-      ctx.moveTo(24 + Math.cos(a) * 3, 24 + Math.sin(a) * 3);
-      ctx.lineTo(24 + Math.cos(a) * len, 24 + Math.sin(a) * len);
-      ctx.stroke();
-    }
-
-    const rSpeak = btnSpeak.getBoundingClientRect();
-    const rToday = btnToday.getBoundingClientRect();
-    const startX = rSpeak.left + rSpeak.width / 2 - 18;
-    const startY = rSpeak.top + rSpeak.height / 2 - 18;
-    const endX = rToday.left + rToday.width / 2 - 18;
-    const endY = rToday.top + rToday.height / 2 - 18;
-    flyBurst.style.opacity = '1';
-    const t0 = performance.now();
-
-    function step(now) {
-      if (document.hidden) {
-        flyBurst.style.opacity = '0';
-        rafIds.flyBurst = null;
-        return;
-      }
-      const p = Math.min(1, (now - t0) / 480);
-      const ease = 1 - Math.pow(1 - p, 3);
-      const x = startX + (endX - startX) * ease;
-      const y = startY + (endY - startY) * ease - Math.sin(p * Math.PI) * 120;
-      flyBurst.style.left = x + 'px';
-      flyBurst.style.top = y + 'px';
-      flyBurst.style.transform = 'scale(' + (1 - p * 0.45) + ') rotate(' + (p * 180) + 'deg)';
-      if (p < 1) {
-        rafIds.flyBurst = requestAnimationFrame(step);
-      } else {
-        rafIds.flyBurst = null;
-        flyBurst.style.opacity = '0';
-      }
-    }
-    if (rafIds.flyBurst !== null) cancelAnimationFrame(rafIds.flyBurst);
-    rafIds.flyBurst = requestAnimationFrame(step);
-  }
-
   btnSpeak.addEventListener('click', () => {
     const phase = state.phase || 'idle';
     if (phase === 'working') return;
     if (phase === 'idle' || phase === 'note') {
-      // Outside Notes, blur any focused text field because the app types at the cursor
-      const isEditingNote = currentPage === PAGE_ID_TO_IDX.notes && noteEditorOpen;
+      const isEditingNote = currentPage === PAGE_ID_TO_IDX.notes && activeNoteId !== null;
       if (!isEditingNote) {
         const active = document.activeElement;
         if (active && typeof active.blur === 'function' && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable)) {
@@ -853,83 +800,8 @@
     act('cancel');
   });
 
-  // ---------------- HOME ----------------
-  const inkLineCanvas = $('inkLineCanvas');
-  const homeSentenceEl = $('homeSentence');
+  // ---------------- HEADER LANGUAGE MODES ----------------
   const homeModesEl = $('homeModes');
-  const homeEntryWrap = $('homeEntryWrap');
-  const homeEntryMeta = $('homeEntryMeta');
-  const homeEmpty = $('homeEmpty');
-  const homeEmptyText = $('homeEmptyText');
-  const btnHomeEmpty = $('btnHomeEmpty');
-  const correctBar = $('correctBar');
-  const correctInput = $('correctInput');
-  const homeFullEditBar = $('homeFullEditBar');
-  const homeFullEditInput = $('homeFullEditInput');
-  const homeRetryBar = $('homeRetryBar');
-  const homeRetryChoices = $('homeRetryChoices');
-  const homeStatus = $('homeStatus');
-
-  function playInkLine() {
-    const ctx = inkLineCanvas.getContext('2d');
-    const w = inkLineCanvas.width;
-    const h = inkLineCanvas.height;
-    const strokeColor = pageColors(0).fg;
-
-    if (prefersReduced() || document.hidden) {
-      ctx.clearRect(0, 0, w, h);
-      ctx.strokeStyle = strokeColor;
-      ctx.lineWidth = 3.5;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      for (let x = 16; x <= w - 40; x += 6) {
-        const norm = (x - 16) / (w - 56);
-        const y = h / 2 + Math.sin(norm * Math.PI * 3.1) * 18 * (1 - norm * 0.4);
-        if (x === 16) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-      homeSentenceEl.style.opacity = '1';
-      homeSentenceEl.style.transform = 'translateY(0)';
-      return;
-    }
-
-    const t0 = performance.now();
-    homeSentenceEl.style.opacity = '0';
-    homeSentenceEl.style.transform = 'translateY(8px)';
-
-    function step(now) {
-      if (document.hidden) {
-        homeSentenceEl.style.opacity = '1';
-        homeSentenceEl.style.transform = 'translateY(0)';
-        rafIds.inkLine = null;
-        return;
-      }
-      const p = Math.min(1, (now - t0) / 420);
-      ctx.clearRect(0, 0, w, h);
-      ctx.strokeStyle = strokeColor;
-      ctx.lineWidth = 3.5;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      const maxX = 20 + (w - 60) * p;
-      for (let x = 16; x <= maxX; x += 6) {
-        const norm = (x - 16) / (w - 56);
-        const y = h / 2 + Math.sin(norm * Math.PI * 3.1) * 18 * (1 - norm * 0.4);
-        if (x === 16) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-      if (p < 1) {
-        rafIds.inkLine = requestAnimationFrame(step);
-      } else {
-        rafIds.inkLine = null;
-        homeSentenceEl.style.opacity = '1';
-        homeSentenceEl.style.transform = 'translateY(0)';
-      }
-    }
-    if (rafIds.inkLine !== null) cancelAnimationFrame(rafIds.inkLine);
-    rafIds.inkLine = requestAnimationFrame(step);
-  }
 
   function renderHomeModes() {
     clearEl(homeModesEl);
@@ -948,7 +820,7 @@
     clearEl(container);
     const modes = Array.isArray(state.modes) ? state.modes : [];
     modes.forEach((m) => {
-      const b = el('button', 'act-btn compact', m.name);
+      const b = el('button', 'btn btn-normal', m.name);
       b.type = 'button';
       b.addEventListener('click', () => {
         act('retry', { id: entryId, mode: m.id });
@@ -958,31 +830,70 @@
     });
   }
 
-  function applySentenceSizeClass(node, text) {
-    const len = String(text || '').length;
-    node.classList.toggle('len-medium', len > 60 && len <= 200);
-    node.classList.toggle('len-long', len > 200 && len <= 600);
-    node.classList.toggle('len-very-long', len > 600);
-  }
+  // ---------------- HOME ----------------
+  const homeSentenceEl = $('homeSentence');
+  const homeEntryWrap = $('homeEntryWrap');
+  const homeEntryMeta = $('homeEntryMeta');
+  const homeEmpty = $('homeEmpty');
+  const homeEmptyText = $('homeEmptyText');
+  const btnHomeEmpty = $('btnHomeEmpty');
+  const homeActionRow = $('homeActionRow');
+  const correctBar = $('correctBar');
+  const correctInput = $('correctInput');
+  const homeFullEditBar = $('homeFullEditBar');
+  const homeFullEditInput = $('homeFullEditInput');
+  const homeRetryBar = $('homeRetryBar');
+  const homeRetryChoices = $('homeRetryChoices');
+  const homeStatus = $('homeStatus');
+  const homeEarlierWrap = $('homeEarlierWrap');
+  const homeEarlierList = $('homeEarlierList');
 
-  function renderHomeSentence(text, springIdx) {
+  function renderHomeSentence(text) {
     clearEl(homeSentenceEl);
     applySentenceSizeClass(homeSentenceEl, text);
     const words = String(text || '').split(/\s+/).filter(Boolean);
     words.forEach((w, i) => {
-      const span = el('span', 'word-chip', w);
-      if (i === springIdx && !prefersReduced()) {
-        span.style.animation = 'wordSpring 300ms cubic-bezier(0.22,1,0.36,1) both';
-      }
+      const span = el('span', 'word-chip' + (homeCorrectMode && i === homeSelectedWordIdx ? ' is-selected' : ''), w);
       span.addEventListener('click', () => {
         if (!homeCorrectMode) return;
         homeSelectedWordIdx = i;
+        homeSentenceEl.querySelectorAll('.word-chip').forEach((c, idx) => {
+          c.classList.toggle('is-selected', idx === i);
+        });
         correctInput.value = w;
         correctInput.focus();
         correctInput.select();
       });
       homeSentenceEl.appendChild(span);
       if (i < words.length - 1) homeSentenceEl.appendChild(document.createTextNode(' '));
+    });
+  }
+
+  function renderHomeEarlier() {
+    clearEl(homeEarlierList);
+    const earlier = Array.isArray(state.history) ? state.history.slice(1, 4) : [];
+    if (!earlier.length) {
+      homeEarlierWrap.hidden = true;
+      return;
+    }
+    homeEarlierWrap.hidden = false;
+    earlier.forEach((entry) => {
+      const li = document.createElement('li');
+      const btn = el('button', 'entry-row');
+      btn.type = 'button';
+      btn.appendChild(el('span', 'entry-row-time tabular-nums', entry.time || niceDay(entry.day)));
+      btn.appendChild(el('span', 'entry-row-text' + (entry.failed ? ' is-failed' : ''), entry.text || ''));
+      btn.addEventListener('click', () => {
+        todaySearch.value = '';
+        todayViewMode = 'list';
+        todaySelectedDay = entry.day || '';
+        todaySelectedId = entry.id;
+        todayListCorrectId = null;
+        todayListRetryId = null;
+        goToPage(PAGE_ID_TO_IDX.today);
+      });
+      li.appendChild(btn);
+      homeEarlierList.appendChild(li);
     });
   }
 
@@ -1009,6 +920,7 @@
     if (!latest) {
       homeRenderedText = null;
       homeEntryWrap.hidden = true;
+      homeEarlierWrap.hidden = true;
       homeEmpty.hidden = false;
       if (state.keepHistory === false) {
         homeEmptyText.textContent = 'History is turned off in Settings.';
@@ -1024,11 +936,16 @@
     homeEntryWrap.hidden = false;
     homeEntryMeta.textContent = niceDay(latest.day) + (latest.time ? ' · ' + latest.time : '');
     if (!homeFullEditOpen && document.activeElement !== correctInput && homeRenderedText !== latest.text) {
-      renderHomeSentence(latest.text, -1);
-      const first = homeRenderedText === null;
+      renderHomeSentence(latest.text);
       homeRenderedText = latest.text;
-      if (first) playInkLine();
+    } else if (homeCorrectMode) {
+      homeSentenceEl.querySelectorAll('.word-chip').forEach((c, idx) => {
+        c.classList.toggle('is-selected', idx === homeSelectedWordIdx);
+      });
+    } else {
+      homeSentenceEl.querySelectorAll('.word-chip.is-selected').forEach((c) => c.classList.remove('is-selected'));
     }
+
     homeSentenceEl.classList.toggle('correct-mode', homeCorrectMode);
     const failed = !!latest.failed;
     const canAgain = !!latest.again;
@@ -1040,21 +957,53 @@
     }
     homeSentenceEl.classList.toggle('is-failed', failed);
     $('homeSoundNote').hidden = !showSoundNote;
+
+    // Replace action row in place when Correct / Edit / Retry is active
+    const subBarOpen = homeCorrectMode || homeFullEditOpen || (homeRetryOpen && canAgain);
+    homeActionRow.hidden = subBarOpen;
     correctBar.hidden = !homeCorrectMode || homeFullEditOpen;
     homeFullEditBar.hidden = !homeFullEditOpen;
     homeRetryBar.hidden = !homeRetryOpen || !canAgain;
+
     $('btnCopy').hidden = failed;
     $('btnCopyExact').hidden = failed || !latest.exact;
     $('btnCorrect').hidden = failed;
     $('btnTryAgain').hidden = !canAgain;
     $('btnToNotes').hidden = failed;
+
+    // More menu holds Copy my exact words and quick Retry in another language
+    const moreLangs = $('homeMoreLangs');
+    clearEl(moreLangs);
+    const modes = Array.isArray(state.modes) ? state.modes : [];
+    if (canAgain) {
+      modes.forEach((m) => {
+        const mb = el('button', 'more-item', 'Try again in ' + m.name);
+        mb.type = 'button';
+        mb.setAttribute('role', 'menuitem');
+        mb.addEventListener('click', () => {
+          closeAllMoreMenus();
+          act('retry', { id: latest.id, mode: m.id });
+          setStatus(homeStatus, 'Trying again…', 'home');
+        });
+        moreLangs.appendChild(mb);
+      });
+    }
+    const showExact = !failed && !!latest.exact;
+    $('homeMoreSep').hidden = !(showExact && canAgain);
+    $('btnHomeMore').hidden = !(showExact || canAgain);
+    $('homeMoreMenu').hidden = !homeMoreOpen;
+    $('btnHomeMore').setAttribute('aria-expanded', String(homeMoreOpen));
+
     if (homeRetryOpen && canAgain) {
       renderRetryChoices(homeRetryChoices, latest.id, () => {
         homeRetryOpen = false;
         homeRetryBar.hidden = true;
+        homeActionRow.hidden = false;
         setStatus(homeStatus, 'Trying again…', 'home');
       });
     }
+
+    renderHomeEarlier();
   }
 
   btnHomeEmpty.addEventListener('click', () => {
@@ -1077,15 +1026,26 @@
   });
 
   $('btnCopyExact').addEventListener('click', () => {
+    closeAllMoreMenus();
     const latest = state.history && state.history[0];
     if (!latest) return;
     act('copyExact', { id: latest.id });
     setStatus(homeStatus, 'Exact words copied', 'home');
   });
 
+  $('btnHomeMore').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const wasOpen = homeMoreOpen;
+    closeAllMoreMenus();
+    homeMoreOpen = !wasOpen;
+    $('homeMoreMenu').hidden = !homeMoreOpen;
+    $('btnHomeMore').setAttribute('aria-expanded', String(homeMoreOpen));
+  });
+
   $('btnCorrect').addEventListener('click', () => {
     const latest = state.history && state.history[0];
     if (!latest) return;
+    closeAllMoreMenus();
     homeCorrectMode = !homeCorrectMode;
     homeFullEditOpen = false;
     homeRetryOpen = false;
@@ -1097,6 +1057,7 @@
       correctInput.focus();
       correctInput.select();
     } else {
+      homeSelectedWordIdx = -1;
       renderHome();
     }
   });
@@ -1104,6 +1065,7 @@
   $('btnDoneCorrect').addEventListener('click', () => {
     homeCorrectMode = false;
     homeFullEditOpen = false;
+    homeSelectedWordIdx = -1;
     renderHome();
   });
 
@@ -1114,25 +1076,12 @@
     const idx = homeSelectedWordIdx >= 0 && homeSelectedWordIdx < words.length ? homeSelectedWordIdx : 0;
     const newWord = correctInput.value.trim();
     if (!newWord) return;
-    const chips = homeSentenceEl.querySelectorAll('.word-chip');
-    const target = chips[idx];
-    const finish = () => {
-      words[idx] = newWord;
-      const nextText = words.join(' ');
-      act('correctEntry', { id: latest.id, text: nextText });
-      homeRenderedText = nextText;
-      renderHomeSentence(nextText, idx);
-      setStatus(homeStatus, 'Saved correction', 'home');
-    };
-    if (target && !prefersReduced() && !document.hidden) {
-      target.classList.add('word-strike');
-      setTimeout(() => {
-        target.style.animation = 'wordDrop 180ms ease forwards';
-        setTimeout(finish, 180);
-      }, 200);
-    } else {
-      finish();
-    }
+    words[idx] = newWord;
+    const nextText = words.join(' ');
+    act('correctEntry', { id: latest.id, text: nextText });
+    homeRenderedText = nextText;
+    renderHomeSentence(nextText);
+    setStatus(homeStatus, 'Saved correction', 'home');
   }
 
   $('btnApplyCorrect').addEventListener('click', applyHomeWordCorrection);
@@ -1163,10 +1112,12 @@
     }
     homeFullEditOpen = false;
     homeCorrectMode = false;
+    homeSelectedWordIdx = -1;
     renderHome();
   });
 
   $('btnTryAgain').addEventListener('click', () => {
+    closeAllMoreMenus();
     homeRetryOpen = !homeRetryOpen;
     renderHome();
   });
@@ -1218,8 +1169,7 @@
     renderToday();
   });
 
-  // ---------------- TODAY (DAY CLOCK + OLDER DAYS + SEARCH ALL DAYS) ----------------
-  const dayClockCanvas = $('dayClockCanvas');
+  // ---------------- TODAY ----------------
   const todayDaySelect = $('todayDaySelect');
   const todaySearch = $('todaySearch');
   const todaySelectedTime = $('todaySelectedTime');
@@ -1242,7 +1192,7 @@
       }
     });
     if (state.today && !seen.has(state.today)) days.unshift(state.today);
-    days.sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)); // newest first
+    days.sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
     return days;
   }
 
@@ -1264,7 +1214,7 @@
 
   function getFilteredAllEntries() {
     const q = todaySearch.value.trim().toLowerCase();
-    if (!q) return state.history || [];
+    if (!q) return getDayEntries(todaySelectedDay);
     return (state.history || []).filter((h) =>
       String(h.text || '').toLowerCase().includes(q) ||
       String(h.day || '').toLowerCase().includes(q) ||
@@ -1277,120 +1227,6 @@
     if (!list.length) return null;
     const found = list.find((h) => h.id === todaySelectedId);
     return found || list[0];
-  }
-
-  function drawDayClock() {
-    const ctx = dayClockCanvas.getContext('2d');
-    const w = dayClockCanvas.width;
-    const h = dayClockCanvas.height;
-    const cx = w / 2;
-    const cy = h / 2;
-    const R = 300;
-    ctx.clearRect(0, 0, w, h);
-
-    ctx.strokeStyle = 'rgba(246, 243, 236, 0.42)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(cx, cy, R, 0, Math.PI * 2);
-    ctx.stroke();
-
-    for (let i = 0; i < 24; i++) {
-      const a = (i / 24) * Math.PI * 2 + clockRotation;
-      const r1 = R - (i % 3 === 0 ? 10 : 5);
-      const r2 = R + (i % 3 === 0 ? 10 : 5);
-      ctx.strokeStyle = 'rgba(246, 243, 236, 0.28)';
-      ctx.lineWidth = i % 3 === 0 ? 2 : 1;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
-      ctx.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2);
-      ctx.stroke();
-    }
-
-    ctx.fillStyle = '#F04E23';
-    ctx.beginPath();
-    ctx.moveTo(cx + R + 22, cy - 8);
-    ctx.lineTo(cx + R + 22, cy + 8);
-    ctx.lineTo(cx + R + 4, cy);
-    ctx.closePath();
-    ctx.fill();
-
-    const entries = getDayEntries(todaySelectedDay).slice(0, 80);
-    entries.forEach((entry, idx) => {
-      const a = entryAngle(entry, idx, entries.length) + clockRotation;
-      const bx = cx + Math.cos(a) * R;
-      const by = cy + Math.sin(a) * R;
-      const isSel = entry.id === todaySelectedId;
-
-      ctx.save();
-      ctx.translate(bx, by);
-      ctx.strokeStyle = isSel ? '#F04E23' : '#F6F3EC';
-      ctx.lineWidth = isSel ? 2.8 : 1.8;
-      ctx.lineCap = 'round';
-      const rays = isSel ? 12 : 8;
-      for (let r = 0; r < rays; r++) {
-        const ra = (r / rays) * Math.PI * 2 + idx * 0.55;
-        const len = (isSel ? 18 : 11) + ((r * 5 + idx * 3) % 8);
-        ctx.beginPath();
-        ctx.moveTo(Math.cos(ra) * 3, Math.sin(ra) * 3);
-        ctx.lineTo(Math.cos(ra) * len, Math.sin(ra) * len);
-        ctx.stroke();
-      }
-      ctx.restore();
-    });
-  }
-
-  function turnClockToEntry(entry) {
-    if (!entry) return;
-    todaySelectedDay = entry.day;
-    todaySelectedId = entry.id;
-    const entries = getDayEntries(todaySelectedDay);
-    const idx = entries.findIndex((e) => e.id === entry.id);
-    const targetRot = -entryAngle(entry, Math.max(0, idx), entries.length);
-    const startRot = clockRotation;
-    const delta = normAngle(targetRot - startRot);
-
-    if (prefersReduced() || document.hidden) {
-      clockRotation = targetRot;
-      renderToday();
-      return;
-    }
-    if (rafIds.clock !== null) cancelAnimationFrame(rafIds.clock);
-    const t0 = performance.now();
-
-    function step(now) {
-      if (document.hidden) {
-        clockRotation = targetRot;
-        rafIds.clock = null;
-        drawDayClock();
-        return;
-      }
-      const p = Math.min(1, (now - t0) / 340);
-      const ease = 1 - Math.pow(1 - p, 3);
-      clockRotation = startRot + delta * ease;
-      drawDayClock();
-      if (p < 1) rafIds.clock = requestAnimationFrame(step);
-      else rafIds.clock = null;
-    }
-    renderToday();
-    rafIds.clock = requestAnimationFrame(step);
-  }
-
-  function selectClosestClockEntry() {
-    const entries = getDayEntries(todaySelectedDay).slice(0, 80);
-    if (!entries.length) return;
-    let best = entries[0];
-    let bestDist = Infinity;
-    entries.forEach((entry, idx) => {
-      const d = Math.abs(normAngle(entryAngle(entry, idx, entries.length) + clockRotation));
-      if (d < bestDist) {
-        bestDist = d;
-        best = entry;
-      }
-    });
-    if (best && best.id !== todaySelectedId) {
-      todaySelectedId = best.id;
-      renderTodayDetailOnly();
-    }
   }
 
   function renderTodayDetailOnly() {
@@ -1425,101 +1261,208 @@
     const all = getFilteredAllEntries();
     const q = todaySearch.value.trim();
     const shown = all.slice(0, todayListLimit);
+
+    if (shown.length && !shown.some((e) => e.id === todaySelectedId)) {
+      todaySelectedId = shown[0].id;
+    }
+
     $('todayListSummary').textContent = q
       ? (all.length + ' match' + (all.length === 1 ? '' : 'es') + ' across all days')
-      : (all.length + ' dictation' + (all.length === 1 ? '' : 's') + ' saved');
+      : (all.length + ' dictation' + (all.length === 1 ? '' : 's'));
+
     clearEl(todayListItems);
     let lastDay = '';
     const frag = document.createDocumentFragment();
+
     shown.forEach((h) => {
-      if (h.day !== lastDay) {
+      if (q && h.day !== lastDay) {
         lastDay = h.day;
         frag.appendChild(el('div', 'history-day-head', niceDay(h.day)));
       }
       const failed = !!h.failed;
       const canAgain = !!h.again;
       const showSoundNote = !!h.sound && !failed;
-      const row = el('div', 'history-row');
-      const top = el('div', 'history-row-top');
-      top.appendChild(el('p', 'history-row-text' + (failed ? ' is-failed' : ''), h.text));
-      top.appendChild(el('span', 'history-row-time', h.time || ''));
-      row.appendChild(top);
-      if (showSoundNote) {
-        row.appendChild(el('p', 'hint-text on-dark entry-sound-note', "Written by this laptop. Try again asks your server for a better text."));
-      }
+      const isOpen = h.id === todaySelectedId;
 
-      if (todayListRetryId === h.id && canAgain) {
-        const retryBar = el('div', 'inline-bar');
-        retryBar.appendChild(el('span', 'bar-hint on-dark', 'Try again in:'));
-        const choices = el('div', 'btn-row');
-        renderRetryChoices(choices, h.id, () => {
-          todayListRetryId = null;
-          renderTodayList();
-          showToast('Trying again…', { bad: false });
-        });
-        retryBar.appendChild(choices);
-        const bClose = el('button', 'act-btn compact', 'Close');
-        bClose.type = 'button';
-        bClose.addEventListener('click', () => {
-          todayListRetryId = null;
-          renderTodayList();
-        });
-        retryBar.appendChild(bClose);
-        row.appendChild(retryBar);
-      }
+      const wrap = el('div', 'today-row');
+      if (isOpen) {
+        const openRow = el('div', 'today-row-open');
+        openRow.appendChild(el('span', 'today-row-open-time tabular-nums', h.time || ''));
 
-      const actions = el('div', 'btn-row');
-      if (!failed) {
-        const bOpen = el('button', 'act-btn compact', 'Show on clock');
-        bOpen.type = 'button';
-        bOpen.addEventListener('click', () => {
-          todaySearch.value = '';
-          todayViewMode = 'clock';
-          turnClockToEntry(h);
-        });
-        const bCopy = el('button', 'act-btn compact solid', 'Copy');
-        bCopy.type = 'button';
-        bCopy.addEventListener('click', () => {
-          act('copy', { text: h.text });
-          showToast('Copied.', { bad: false });
-        });
-        actions.appendChild(bOpen);
-        actions.appendChild(bCopy);
-        if (h.exact) {
-          const bEx = el('button', 'act-btn compact', 'Copy exact');
-          bEx.type = 'button';
-          bEx.addEventListener('click', () => {
-            act('copyExact', { id: h.id });
-            showToast('Exact words copied.', { bad: false });
-          });
-          actions.appendChild(bEx);
+        const body = el('div', 'today-row-open-body');
+        body.appendChild(el('p', 'today-open-text' + (failed ? ' is-failed' : ''), h.text));
+        if (showSoundNote) {
+          body.appendChild(el('p', 'hint-text', 'Written by this laptop. Try again asks your server for a better text.'));
         }
-      }
-      if (canAgain) {
-        const bAgain = el('button', 'act-btn compact', 'Try again');
-        bAgain.type = 'button';
-        bAgain.addEventListener('click', () => {
-          todayListRetryId = todayListRetryId === h.id ? null : h.id;
+
+        if (todayListCorrectId === h.id && !failed) {
+          const cCol = el('div', 'inline-col');
+          cCol.style.width = '100%';
+          const ta = el('textarea', 'field-textarea');
+          ta.rows = 3;
+          ta.value = h.text || '';
+          ta.setAttribute('aria-label', 'Correct dictation text');
+          const cBtns = el('div', 'btn-row');
+          const bSave = el('button', 'btn btn-main', 'Save');
+          bSave.type = 'button';
+          bSave.addEventListener('click', () => {
+            const val = ta.value.trim();
+            if (val) {
+              act('correctEntry', { id: h.id, text: val });
+              showToast('Saved correction.', { bad: false });
+            }
+            todayListCorrectId = null;
+            renderTodayList();
+          });
+          const bCancel = el('button', 'btn btn-normal', 'Cancel');
+          bCancel.type = 'button';
+          bCancel.addEventListener('click', () => {
+            todayListCorrectId = null;
+            renderTodayList();
+          });
+          cBtns.appendChild(bSave);
+          cBtns.appendChild(bCancel);
+          cCol.appendChild(ta);
+          cCol.appendChild(cBtns);
+          body.appendChild(cCol);
+        } else if (todayListRetryId === h.id && canAgain) {
+          const retryBar = el('div', 'inline-bar');
+          retryBar.appendChild(el('span', 'bar-hint', 'Try again in:'));
+          const choices = el('div', 'btn-row');
+          renderRetryChoices(choices, h.id, () => {
+            todayListRetryId = null;
+            renderTodayList();
+            showToast('Trying again…', { bad: false });
+          });
+          retryBar.appendChild(choices);
+          const bClose = el('button', 'btn btn-normal', 'Close');
+          bClose.type = 'button';
+          bClose.addEventListener('click', () => {
+            todayListRetryId = null;
+            renderTodayList();
+          });
+          retryBar.appendChild(bClose);
+          body.appendChild(retryBar);
+        } else {
+          const actions = el('div', 'btn-row');
+          if (!failed) {
+            const bCopy = el('button', 'btn btn-main', 'Copy');
+            bCopy.type = 'button';
+            bCopy.addEventListener('click', () => {
+              act('copy', { text: h.text });
+              showToast('Copied.', { bad: false });
+            });
+            const bCorr = el('button', 'btn btn-normal', 'Correct');
+            bCorr.type = 'button';
+            bCorr.addEventListener('click', () => {
+              todayListCorrectId = h.id;
+              todayListRetryId = null;
+              renderTodayList();
+            });
+            actions.appendChild(bCopy);
+            actions.appendChild(bCorr);
+          }
+          if (canAgain) {
+            const bAgain = el('button', 'btn btn-normal', 'Try again');
+            bAgain.type = 'button';
+            bAgain.addEventListener('click', () => {
+              todayListRetryId = h.id;
+              todayListCorrectId = null;
+              renderTodayList();
+            });
+            actions.appendChild(bAgain);
+          }
+          if (!failed) {
+            const bNote = el('button', 'btn btn-normal', 'To notes');
+            bNote.type = 'button';
+            bNote.addEventListener('click', () => {
+              act('toNotes', { text: h.text });
+              showToast('Saved to Notes.', { bad: false });
+            });
+            actions.appendChild(bNote);
+          }
+          const bDel = el('button', 'btn btn-quiet btn-danger', 'Delete');
+          bDel.type = 'button';
+          bDel.addEventListener('click', () => deleteHistoryEntry(h));
+          actions.appendChild(bDel);
+
+          const showExact = !failed && !!h.exact;
+          if (showExact || canAgain) {
+            const mWrap = el('div', 'more-wrap');
+            const mBtn = el('button', 'btn btn-quiet td-more-btn');
+            mBtn.type = 'button';
+            mBtn.setAttribute('aria-haspopup', 'menu');
+            mBtn.setAttribute('aria-expanded', String(todayListMoreId === h.id));
+            mBtn.appendChild(el('span', '', 'More'));
+            mBtn.appendChild(svgIcon('chevronDown'));
+
+            const mMenu = el('div', 'more-menu td-more-menu');
+            mMenu.setAttribute('role', 'menu');
+            mMenu.hidden = todayListMoreId !== h.id;
+
+            mBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const willOpen = todayListMoreId !== h.id;
+              closeAllMoreMenus();
+              if (willOpen) {
+                todayListMoreId = h.id;
+                mMenu.hidden = false;
+                mBtn.setAttribute('aria-expanded', 'true');
+              }
+            });
+
+            if (showExact) {
+              const exItem = el('button', 'more-item', 'Copy my exact words');
+              exItem.type = 'button';
+              exItem.setAttribute('role', 'menuitem');
+              exItem.addEventListener('click', () => {
+                closeAllMoreMenus();
+                act('copyExact', { id: h.id });
+                showToast('Exact words copied.', { bad: false });
+              });
+              mMenu.appendChild(exItem);
+              if (canAgain) mMenu.appendChild(el('div', 'more-sep'));
+            }
+            if (canAgain) {
+              (Array.isArray(state.modes) ? state.modes : []).forEach((m) => {
+                const lItem = el('button', 'more-item', 'Try again in ' + m.name);
+                lItem.type = 'button';
+                lItem.setAttribute('role', 'menuitem');
+                lItem.addEventListener('click', () => {
+                  closeAllMoreMenus();
+                  act('retry', { id: h.id, mode: m.id });
+                  showToast('Trying again…', { bad: false });
+                });
+                mMenu.appendChild(lItem);
+              });
+            }
+            mWrap.appendChild(mBtn);
+            mWrap.appendChild(mMenu);
+            actions.appendChild(mWrap);
+          }
+
+          body.appendChild(actions);
+        }
+
+        openRow.appendChild(body);
+        wrap.appendChild(openRow);
+      } else {
+        const btn = el('button', 'today-row-btn');
+        btn.type = 'button';
+        btn.appendChild(el('span', 'entry-row-time tabular-nums', h.time || ''));
+        btn.appendChild(el('span', 'entry-row-text' + (failed ? ' is-failed' : ''), h.text));
+        btn.addEventListener('click', () => {
+          todaySelectedId = h.id;
+          todayListCorrectId = null;
+          todayListRetryId = null;
+          todayListMoreId = null;
           renderTodayList();
         });
-        actions.appendChild(bAgain);
+        wrap.appendChild(btn);
       }
-      if (!failed) {
-        const bNote = el('button', 'act-btn compact', 'To notes');
-        bNote.type = 'button';
-        bNote.addEventListener('click', () => {
-          act('toNotes', { text: h.text });
-          showToast('Saved to Notes.', { bad: false });
-        });
-        actions.appendChild(bNote);
-      }
-      const bDel = el('button', 'act-btn compact', 'Delete');
-      bDel.type = 'button';
-      bDel.addEventListener('click', () => deleteHistoryEntry(h));
-      actions.appendChild(bDel);
-      row.appendChild(actions);
-      frag.appendChild(row);
+      frag.appendChild(wrap);
     });
+
     todayListItems.appendChild(frag);
     btnTodayShowMore.hidden = all.length <= todayListLimit;
     btnTodayShowMore.textContent = 'Show more (' + Math.max(0, all.length - todayListLimit) + ' left)';
@@ -1541,13 +1484,15 @@
       if (todaySelectedDay) todayDaySelect.value = todaySelectedDay;
     }
 
-    $('todayHeading').textContent = todaySearch.value.trim() ? 'Search' : (todaySelectedDay ? niceDay(todaySelectedDay) : 'Today');
-    $('btnDayOlder').disabled = curDayIdx === -1 || curDayIdx >= days.length - 1;
-    $('btnDayNewer').disabled = curDayIdx <= 0;
-    $('btnTodayUndo').hidden = !lastDeletedEntry;
     const searching = !!todaySearch.value.trim();
+    $('todayHeading').textContent = searching ? 'Search' : (todaySelectedDay ? niceDay(todaySelectedDay) : 'Today');
+    $('todayDateLabel').textContent = (!searching && todaySelectedDay && niceDay(todaySelectedDay) !== todaySelectedDay) ? new Date(todaySelectedDay + 'T12:00').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : '';
+    $('btnDayOlder').disabled = searching || curDayIdx === -1 || curDayIdx >= days.length - 1;
+    $('btnDayNewer').disabled = searching || curDayIdx <= 0;
+    $('btnTodayUndo').hidden = !lastDeletedEntry;
+
     const showList = searching || todayViewMode === 'list';
-    $('btnTodayViewMode').textContent = showList && !searching ? 'Clock' : 'List';
+    $('btnTodayViewMode').textContent = showList && !searching ? 'Focus' : 'List';
     $('btnTodayViewMode').disabled = searching;
 
     const allFiltered = getFilteredAllEntries();
@@ -1579,13 +1524,8 @@
       $('todayListStage').hidden = true;
       $('todayClockStage').hidden = false;
       const sel = getSelectedTodayEntry();
-      if (sel && sel.id !== todaySelectedId) {
-        todaySelectedId = sel.id;
-        const idx = dayEntries.findIndex((e) => e.id === sel.id);
-        clockRotation = -entryAngle(sel, Math.max(0, idx), dayEntries.length);
-      }
+      if (sel) todaySelectedId = sel.id;
       renderTodayDetailOnly();
-      drawDayClock();
     }
   }
 
@@ -1609,6 +1549,7 @@
       todaySelectedDay = days[idx + 1];
       todaySelectedId = null;
       todayCorrectOpen = false;
+      todayListCorrectId = null;
       renderToday();
     }
   });
@@ -1620,6 +1561,7 @@
       todaySelectedDay = days[idx - 1];
       todaySelectedId = null;
       todayCorrectOpen = false;
+      todayListCorrectId = null;
       renderToday();
     }
   });
@@ -1628,17 +1570,20 @@
     todaySelectedDay = todayDaySelect.value;
     todaySelectedId = null;
     todayCorrectOpen = false;
+    todayListCorrectId = null;
     renderToday();
   });
 
   $('btnTodayViewMode').addEventListener('click', () => {
-    todayViewMode = todayViewMode === 'clock' ? 'list' : 'clock';
+    todayViewMode = todayViewMode === 'list' ? 'focus' : 'list';
     todayListLimit = 40;
     renderToday();
   });
 
   todaySearch.addEventListener('input', () => {
     todayListLimit = 40;
+    todayListCorrectId = null;
+    todayListRetryId = null;
     renderToday();
   });
 
@@ -1646,59 +1591,6 @@
     todayListLimit += 40;
     renderTodayList();
   });
-
-  dayClockCanvas.addEventListener('pointerdown', (e) => {
-    isDraggingClock = true;
-    dragLastY = e.clientY;
-    dragMoved = false;
-    try { dayClockCanvas.setPointerCapture(e.pointerId); } catch (_) {}
-  });
-
-  dayClockCanvas.addEventListener('pointermove', (e) => {
-    if (!isDraggingClock) return;
-    const dy = e.clientY - dragLastY;
-    if (Math.abs(dy) > 3) dragMoved = true;
-    dragLastY = e.clientY;
-    clockRotation += dy * 0.0055;
-    selectClosestClockEntry();
-    drawDayClock();
-  });
-
-  dayClockCanvas.addEventListener('pointerup', (e) => {
-    if (!isDraggingClock) return;
-    isDraggingClock = false;
-    if (!dragMoved) {
-      const rect = dayClockCanvas.getBoundingClientRect();
-      const sx = dayClockCanvas.width / Math.max(1, rect.width);
-      const sy = dayClockCanvas.height / Math.max(1, rect.height);
-      const px = (e.clientX - rect.left) * sx;
-      const py = (e.clientY - rect.top) * sy;
-      const cx = dayClockCanvas.width / 2;
-      const cy = dayClockCanvas.height / 2;
-      const R = 300;
-      const entries = getDayEntries(todaySelectedDay).slice(0, 80);
-      let clicked = null;
-      let minD = 38;
-      entries.forEach((entry, idx) => {
-        const a = entryAngle(entry, idx, entries.length) + clockRotation;
-        const bx = cx + Math.cos(a) * R;
-        const by = cy + Math.sin(a) * R;
-        const d = Math.hypot(px - bx, py - by);
-        if (d < minD) {
-          minD = d;
-          clicked = entry;
-        }
-      });
-      if (clicked) turnClockToEntry(clicked);
-    }
-  });
-
-  dayClockCanvas.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    clockRotation += e.deltaY * 0.0022;
-    selectClosestClockEntry();
-    drawDayClock();
-  }, { passive: false });
 
   $('btnTodayCopy').addEventListener('click', () => {
     const entry = getSelectedTodayEntry();
@@ -1814,13 +1706,6 @@
     }
   }
 
-  function toggleBoolBtn(btn, labelPrefix, on) {
-    const isOn = !!on;
-    btn.setAttribute('aria-pressed', String(isOn));
-    btn.classList.toggle('is-active', isOn);
-    btn.textContent = labelPrefix + ': ' + (isOn ? 'On' : 'Off');
-  }
-
   function saveCurrentMeetingNow() {
     const m = state.meeting;
     if (!m || !m.id) return;
@@ -1828,7 +1713,7 @@
     const title = (finTitleInput && m.id === lastMeetingId ? finTitleInput.value : m.title) || m.title || '';
     const summary = (finSummaryInput && m.id === lastMeetingId ? finSummaryInput.value : m.summary) || '';
     const notes = isLive
-      ? (liveMyNotes.value)
+      ? liveMyNotes.value
       : (finNotesInput && m.id === lastMeetingId ? finNotesInput.value : m.notes) || '';
     act('saveMeeting', { id: m.id, title: title.trim() || m.title || 'Meeting', summary, notes });
   }
@@ -1848,9 +1733,9 @@
     const mo = state.meetingOptions || {};
     const langs = (state.lists && Array.isArray(state.lists.languages)) ? state.lists.languages : [];
 
-    toggleBoolBtn($('optMeetingPc'), 'Write down PC sound', s.meeting_pc);
+    toggleSwitchBtn($('optMeetingPc'), s.meeting_pc);
     $('optMeetingPc').disabled = !!(state.recordingMeeting && state.recordingMeeting.state === 'listening');
-    toggleBoolBtn($('optLearnVoice'), 'Know my voice', s.learn_voice);
+    toggleSwitchBtn($('optLearnVoice'), s.learn_voice);
     $('btnForgetVoice').hidden = !(s.learn_voice || mo.voiceKnown);
     $('optVoiceStatus').textContent = mo.voice || '';
     $('optVoiceStatus').hidden = !mo.voice;
@@ -1875,11 +1760,14 @@
     }
 
     $('optTelegram').hidden = !mo.telegram;
-    toggleBoolBtn($('optTelegram'), 'Send notes to Telegram', s.telegram);
+    $('optTelegramRow').hidden = !mo.telegram;
+    toggleSwitchBtn($('optTelegram'), s.telegram);
     $('optDrive').hidden = !mo.drive;
-    toggleBoolBtn($('optDrive'), 'Save notes to Google Drive', s.drive);
+    $('optDriveRow').hidden = !mo.drive;
+    toggleSwitchBtn($('optDrive'), s.drive);
     $('optDriveAll').hidden = !mo.drive;
-    toggleBoolBtn($('optDriveAll'), 'Save dictations and notes to Drive', s.drive_all);
+    $('optDriveAllRow').hidden = !mo.drive;
+    toggleSwitchBtn($('optDriveAll'), s.drive_all);
     $('btnMeetingDriveSetup').textContent = mo.drive ? 'Google Drive settings' : 'Connect Google Drive';
     $('optFolderPath').textContent = mo.folder ? ('Copy folder: ' + mo.folder) : 'No extra copy in a folder.';
     $('btnNoFolder').hidden = !mo.folder;
@@ -1906,11 +1794,12 @@
     } else if (rec && (rec.state === 'starting' || rec.state === 'finishing' || rec.state === 'summing up')) {
       startBtn.textContent = rec.state === 'starting' ? 'Starting…' : rec.state === 'finishing' ? 'Finishing…' : 'Summarising…';
     } else {
-      startBtn.textContent = 'Start notes';
+      clearEl(startBtn);
+      startBtn.appendChild(svgIcon('mic'));
+      startBtn.appendChild(el('span', '', 'Start notes'));
     }
     startBtn.disabled = !!(rec && (rec.state === 'starting' || rec.state === 'finishing' || rec.state === 'summing up'));
 
-    // Folder filter dropdown
     if (document.activeElement !== meetingFolderFilter) {
       clearEl(meetingFolderFilter);
       const allOpt = document.createElement('option');
@@ -1934,6 +1823,7 @@
     const list = Array.isArray(state.meetings) ? state.meetings : [];
     clearEl(pastMeetingsList);
     if (!list.length) {
+      pastMeetingsList.hidden = true;
       $('meetingsEmpty').hidden = false;
       if (meetingSearchQuery || meetingFolderValue) {
         $('meetingsEmptyText').textContent = 'No matching meetings.';
@@ -1944,17 +1834,20 @@
       }
       return;
     }
+    pastMeetingsList.hidden = false;
     $('meetingsEmpty').hidden = true;
     list.forEach((m) => {
       const btn = el('button', 'past-row');
       btn.type = 'button';
-      btn.appendChild(el('span', 'past-title', m.title || 'Untitled meeting'));
+      const main = el('div', 'past-row-main');
+      main.appendChild(el('span', 'past-title', m.title || 'Untitled meeting'));
       const metaParts = [];
       if (m.day) metaParts.push(niceDay(m.day));
       if (m.time) metaParts.push(m.time);
       if (m.minutes !== undefined && m.minutes !== null) metaParts.push(Math.max(1, Number(m.minutes) || 1) + ' min');
-      if (m.folder) metaParts.push(m.folder);
-      btn.appendChild(el('span', 'past-meta', metaParts.join(' · ')));
+      main.appendChild(el('span', 'past-meta tabular-nums', metaParts.join(' · ')));
+      btn.appendChild(main);
+      if (m.folder) btn.appendChild(el('span', 'past-folder', m.folder));
       btn.addEventListener('click', () => {
         act('openMeeting', { id: m.id });
       });
@@ -1974,7 +1867,6 @@
     const rec = state.recordingMeeting;
     const recState = rec && rec.state ? rec.state : (m.running ? 'listening' : '');
     const isListening = recState === 'listening';
-    const isBusy = recState === 'starting' || recState === 'finishing' || recState === 'summing up';
 
     if (isListening) {
       if (!meetingTimerInt) {
@@ -1996,7 +1888,6 @@
     $('meetingProblemBar').hidden = !problem;
     $('meetingProblemText').textContent = problem;
 
-    // Hide Stop & What did I miss while starting / finishing / summing up; All meetings stays usable
     $('btnStopMeeting').hidden = !isListening;
     $('btnStopMeeting').textContent = (state.meetingOptions || {}).canAsk ? 'Stop and summarise' : 'Stop notes';
     $('btnMissSummary').hidden = !isListening;
@@ -2009,7 +1900,6 @@
     $('btnLiveBack').hidden = false;
     $('btnLiveBack').disabled = false;
 
-    // Two voices split
     const lines = Array.isArray(m.lines) ? m.lines : [];
     const youBox = $('voiceYouLines');
     const otherBox = $('voiceOtherLines');
@@ -2018,23 +1908,18 @@
     clearEl(youBox);
     clearEl(otherBox);
 
-    let lastWhoIsYou = null;
     lines.forEach((ln) => {
       const who = String(ln.who || '');
       const isYou = who.toLowerCase() === 'you' || who.toLowerCase() === 'me';
-      lastWhoIsYou = isYou;
       const p = el('p', 'voice-line-item');
-      if (ln.at) p.appendChild(el('span', 'voice-line-at', ln.at));
-      if (!isYou && who) p.appendChild(el('strong', '', who + ': '));
+      if (ln.at) p.appendChild(el('span', 'voice-line-at tabular-nums', ln.at));
+      if (!isYou && who) p.appendChild(el('span', 'transcript-who', who + ': '));
       p.appendChild(document.createTextNode(ln.text || ''));
       (isYou ? youBox : otherBox).appendChild(p);
     });
     if (youAtEnd) youBox.scrollTop = youBox.scrollHeight;
     if (otherAtEnd) otherBox.scrollTop = otherBox.scrollHeight;
-    $('voiceYou').classList.toggle('speaking', lastWhoIsYou === true);
-    $('voiceOther').classList.toggle('speaking', lastWhoIsYou === false);
 
-    // Live speaker rename buttons
     const spWrap = $('liveSpeakerButtons');
     clearEl(spWrap);
     const speakers = Array.isArray(m.speakers) ? m.speakers : [];
@@ -2047,8 +1932,8 @@
         b.type = 'button';
         b.title = 'Click to rename speaker';
         b.addEventListener('click', () => {
-          // Move rename input directly into finished/live shared bar by opening live prompt
-          openConfirmRenameInSheet(m.id, sp);
+          $('liveRenameAnchor').appendChild($('speakerRenameBar'));
+          openSpeakerRename(m.id, sp);
         });
         spWrap.appendChild(b);
       });
@@ -2062,16 +1947,6 @@
     missSheet.setAttribute('aria-hidden', String(!missSheetOpen));
   }
 
-  function openConfirmRenameInSheet(meetingId, oldName) {
-    // Switch cleanly into the inline rename bar visible on live or finished view
-    const bar = $('speakerRenameBar');
-    if (!meetingsFinished.classList.contains('active')) {
-      bar.hidden = false;
-      $('meetingsLive').insertBefore(bar, $('meetingsLive').querySelector('.two-voices-stage'));
-    }
-    openSpeakerRename(meetingId, oldName);
-  }
-
   function renderMeetingsFinished(m) {
     stopMeetingTimer();
     const saveKey = 'meeting:' + m.id;
@@ -2081,6 +1956,7 @@
       meetingFolderBarOpen = false;
       meetingAgainOpen = false;
       meetingAskOpen = false;
+      meetingMoreOpen = false;
       meetingRenameTarget = null;
       $('speakerRenameBar').hidden = true;
     }
@@ -2093,21 +1969,20 @@
     if (m.time) metaParts.push(m.time);
     if (m.minutes !== undefined && m.minutes !== null) metaParts.push(Math.max(1, Number(m.minutes) || 1) + ' min');
     if (m.folder) metaParts.push(m.folder);
+    if (Array.isArray(m.speakers) && m.speakers.length) metaParts.push(m.speakers.join(', '));
     $('finMeta').textContent = metaParts.join(' · ');
 
-    // Ensure rename bar is positioned in finished view if needed
     if ($('speakerRenameBar').parentElement !== meetingsFinished) {
-      meetingsFinished.insertBefore($('speakerRenameBar'), meetingsFinished.querySelector('.fin-tabs'));
+      meetingsFinished.insertBefore($('speakerRenameBar'), meetingsFinished.querySelector('.fin-bar'));
     }
     $('speakerRenameBar').hidden = !meetingRenameTarget;
 
-    // Folder bar
     $('meetingFolderBar').hidden = !meetingFolderBarOpen;
     if (meetingFolderBarOpen) {
       const chips = $('meetingFolderChips');
       clearEl(chips);
       (state.folders || []).forEach((f) => {
-        const b = el('button', 'act-btn compact' + (m.folder === f ? ' is-active' : ''), f);
+        const b = el('button', 'btn ' + (m.folder === f ? 'btn-main' : 'btn-normal'), f);
         b.type = 'button';
         b.addEventListener('click', () => {
           act('meetingFolder', { id: m.id, name: f });
@@ -2118,23 +1993,21 @@
       });
     }
 
-    // Speakers row
     const speakers = Array.isArray(m.speakers) ? m.speakers : [];
     $('finSpeakersRow').hidden = !speakers.length;
     const spList = $('finSpeakersList');
     clearEl(spList);
     speakers.forEach((sp) => {
-      const b = el('button', 'act-btn compact', sp);
+      const b = el('button', 'btn btn-normal', sp);
       b.type = 'button';
       b.title = 'Click to rename ' + sp;
       b.addEventListener('click', () => openSpeakerRename(m.id, sp));
       spList.appendChild(b);
     });
 
-    // Tabs
     document.querySelectorAll('.fin-tab').forEach((t) => {
       const isAct = t.dataset.mtab === activeMeetingTab;
-      t.classList.toggle('is-active', isAct);
+      t.classList.toggle('active', isAct);
       t.setAttribute('aria-selected', String(isAct));
     });
     $('mtabSummary').hidden = activeMeetingTab !== 'summary';
@@ -2152,13 +2025,17 @@
     clearEl(finTranscriptLines);
     const lines = Array.isArray(m.lines) ? m.lines : [];
     if (!lines.length) {
-      finTranscriptLines.appendChild(el('p', 'hint-text on-dark', 'No transcript lines yet.'));
+      finTranscriptLines.appendChild(el('p', 'hint-text', 'No transcript lines yet.'));
     } else {
       const frag = document.createDocumentFragment();
       lines.forEach((ln) => {
+        const who = String(ln.who || '');
+        const isYou = who.toLowerCase() === 'you' || who.toLowerCase() === 'me';
         const row = el('div', 'transcript-row');
-        row.appendChild(el('span', 'transcript-at', ln.at || ''));
-        row.appendChild(el('span', 'transcript-who', ln.who || ''));
+        const meta = el('div', 'transcript-meta');
+        meta.appendChild(el('span', 'transcript-who' + (isYou ? ' is-you' : ''), who));
+        if (ln.at) meta.appendChild(el('span', 'transcript-at tabular-nums', ln.at));
+        row.appendChild(meta);
         row.appendChild(el('span', 'transcript-text', ln.text || ''));
         frag.appendChild(row);
       });
@@ -2166,7 +2043,6 @@
     }
     finTranscriptLines.scrollTop = tScroll;
 
-    // Summary again bar
     $('meetingAgainBar').hidden = !meetingAgainOpen;
     if (meetingAgainOpen) {
       const choices = $('meetingAgainChoices');
@@ -2177,7 +2053,7 @@
       langs.forEach((lang) => {
         const name = typeof lang === 'string' ? lang : (lang.name || lang.id);
         const val = typeof lang === 'string' ? lang : (lang.id || lang.name);
-        const b = el('button', 'act-btn compact', name);
+        const b = el('button', 'btn btn-normal', name);
         b.type = 'button';
         b.addEventListener('click', () => {
           flushAutosave(saveKey);
@@ -2188,7 +2064,7 @@
         });
         choices.appendChild(b);
       });
-      const defBtn = el('button', 'act-btn compact', 'Use summary settings');
+      const defBtn = el('button', 'btn btn-normal', 'Use summary settings');
       defBtn.type = 'button';
       defBtn.addEventListener('click', () => {
         flushAutosave(saveKey);
@@ -2210,6 +2086,8 @@
     $('btnMeetingTelegram').hidden = !(state.meetingOptions && state.meetingOptions.telegram);
     $('btnMeetingDrive').textContent = (state.meetingOptions && state.meetingOptions.drive) ? 'Save to Drive' : 'Connect Drive';
     $('meetingAskRow').hidden = !meetingAskOpen;
+    $('meetingMoreMenu').hidden = !meetingMoreOpen;
+    $('btnMeetingMore').setAttribute('aria-expanded', String(meetingMoreOpen));
   }
 
   function renderMeetings() {
@@ -2232,7 +2110,7 @@
     }
   }
 
-  // Meeting overview listeners
+  // Meeting listeners
   btnMeetingOptions.addEventListener('click', () => {
     meetingOptionsOpen = !meetingOptionsOpen;
     meetingOptionsPanel.hidden = !meetingOptionsOpen;
@@ -2276,7 +2154,6 @@
     act('searchMeetings', { text: meetingSearchQuery, folder: meetingFolderValue });
   });
 
-  // Options listeners
   $('optMeetingPc').addEventListener('click', () => act('set', { name: 'meeting_pc', value: !state.settings.meeting_pc }));
   $('optLearnVoice').addEventListener('click', () => act('set', { name: 'learn_voice', value: !state.settings.learn_voice }));
   $('btnForgetVoice').addEventListener('click', () => {
@@ -2294,7 +2171,6 @@
   $('btnChooseFolder').addEventListener('click', () => act('chooseFolder'));
   $('btnNoFolder').addEventListener('click', () => act('noFolder'));
 
-  // Ask across all meetings
   function runAskAll() {
     const q = askAllInput.value.trim();
     if (!q || state.thinking) return;
@@ -2317,7 +2193,6 @@
     clearEl(askAllSources);
   });
 
-  // Live meeting listeners
   $('btnLiveBack').addEventListener('click', () => {
     flushAllAutosaves();
     act('openMeeting', { id: '' });
@@ -2356,7 +2231,6 @@
   });
   liveMyNotes.addEventListener('input', scheduleMeetingSave);
 
-  // Speaker rename listeners
   function commitSpeakerRename() {
     if (!meetingRenameTarget) return;
     const nextName = $('speakerRenameInput').value.trim();
@@ -2375,9 +2249,9 @@
     $('speakerRenameBar').hidden = true;
   });
 
-  // Finished meeting listeners
   $('btnMeetingBack').addEventListener('click', () => {
     flushAllAutosaves();
+    closeAllMoreMenus();
     act('openMeeting', { id: '' });
   });
   $('btnMeetingFolder').addEventListener('click', () => {
@@ -2416,6 +2290,15 @@
   finSummaryInput.addEventListener('input', scheduleMeetingSave);
   finNotesInput.addEventListener('input', scheduleMeetingSave);
 
+  $('btnMeetingMore').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const wasOpen = meetingMoreOpen;
+    closeAllMoreMenus();
+    meetingMoreOpen = !wasOpen;
+    $('meetingMoreMenu').hidden = !meetingMoreOpen;
+    $('btnMeetingMore').setAttribute('aria-expanded', String(meetingMoreOpen));
+  });
+
   $('btnMeetingCopy').addEventListener('click', () => {
     if (!state.meeting) return;
     act('meetingCopy', { id: state.meeting.id });
@@ -2434,6 +2317,7 @@
     act('meetingExport', { id: state.meeting.id });
   });
   $('btnMeetingAgain').addEventListener('click', () => {
+    closeAllMoreMenus();
     meetingAgainOpen = !meetingAgainOpen;
     if (state.meeting) renderMeetingsFinished(state.meeting);
   });
@@ -2442,6 +2326,7 @@
     $('meetingAgainBar').hidden = true;
   });
   $('btnMeetingDrive').addEventListener('click', () => {
+    closeAllMoreMenus();
     if (!state.meeting) return;
     if (state.meetingOptions && state.meetingOptions.drive) {
       flushAllAutosaves();
@@ -2451,11 +2336,13 @@
     }
   });
   $('btnMeetingTelegram').addEventListener('click', () => {
+    closeAllMoreMenus();
     if (!state.meeting) return;
     flushAllAutosaves();
     act('meetingTelegram', { id: state.meeting.id });
   });
   $('btnMeetingAsk').addEventListener('click', () => {
+    closeAllMoreMenus();
     meetingAskOpen = !meetingAskOpen;
     $('meetingAskRow').hidden = !meetingAskOpen;
     if (meetingAskOpen) $('meetingAskInput').focus();
@@ -2481,6 +2368,7 @@
     $('meetingAskAnswer').textContent = '';
   });
   $('btnMeetingDelete').addEventListener('click', () => {
+    closeAllMoreMenus();
     if (!state.meeting) return;
     const m = state.meeting;
     openConfirm('Delete this meeting?', '"' + (m.title || 'Untitled meeting') + '" with its transcript and notes is deleted for good.', 'Delete', () => {
@@ -2489,12 +2377,13 @@
     });
   });
 
-  // ---------------- NOTES ----------------
+  // ---------------- NOTES (list left, inline editor right) ----------------
   const notesSearch = $('notesSearch');
+  const notesSplit = $('notesSplit');
   const notesPileStage = $('notesPileStage');
   const noteEditorOverlay = $('noteEditorOverlay');
-  const noteInkCanvas = $('noteInkCanvas');
   const noteEditTitle = $('noteEditTitle');
+  const noteEditDate = $('noteEditDate');
   const noteEditBody = $('noteEditBody');
   const noteEditorStatus = $('noteEditorStatus');
 
@@ -2505,12 +2394,46 @@
     return list.filter((n) => String(n.text || '').toLowerCase().includes(q));
   }
 
+  function showNoteInEditor(id, opts) {
+    const o = opts || {};
+    const note = (state.notes || []).find((n) => n.id === id);
+    if (!note) {
+      activeNoteId = null;
+      noteEditorOverlay.hidden = true;
+      noteEditorOverlay.setAttribute('aria-hidden', 'true');
+      return;
+    }
+    const alreadySame = activeNoteId === id;
+    activeNoteId = id;
+    if (!alreadySame || (!state.noteTalking && state.phase !== 'note')) {
+      const saveKey = 'note:' + note.id;
+      if (!hasPendingAutosave(saveKey) && (o.force || (document.activeElement !== noteEditTitle && document.activeElement !== noteEditBody))) {
+        const parts = splitNoteText(note.text);
+        noteEditTitle.value = parts.title;
+        noteEditBody.value = parts.body;
+      }
+    }
+    noteEditDate.textContent = note.time || '';
+    noteEditorOverlay.hidden = false;
+    noteEditorOverlay.setAttribute('aria-hidden', 'false');
+    if (o.focusBody) {
+      noteEditBody.focus();
+      try {
+        const end = noteEditBody.value.length;
+        noteEditBody.setSelectionRange(end, end);
+      } catch (_) {}
+    } else if (o.focusTitle) {
+      noteEditTitle.focus();
+    }
+  }
+
   function renderNotes() {
     $('btnNoteUndo').hidden = !lastDeletedNote;
-    $('btnSpeakNote').textContent = state.noteTalking ? 'Stop speaking' : 'Speak a note';
-    $('btnNoteSheetSpeak').textContent = state.noteTalking ? 'Stop speaking' : 'Speak a note';
-    $('btnSpeakNote').classList.toggle('is-active', !!state.noteTalking);
-    $('btnNoteSheetSpeak').classList.toggle('is-active', !!state.noteTalking);
+    const talkLabel = state.noteTalking ? 'Stop speaking' : 'Speak a note';
+    clearEl($('btnSpeakNote'));
+    $('btnSpeakNote').appendChild(svgIcon('mic'));
+    $('btnSpeakNote').appendChild(el('span', '', talkLabel));
+    $('btnNoteSheetSpeak').textContent = talkLabel;
 
     const list = getFilteredNotes();
     if (awaitingNewNote || awaitingNewNoteForTalk) {
@@ -2519,15 +2442,20 @@
         const shouldTalk = awaitingNewNoteForTalk;
         awaitingNewNote = false;
         awaitingNewNoteForTalk = false;
-        lastThrownNoteId = added.id;
+        activeNoteId = added.id;
         setTimeout(() => {
-          openNoteEditor(added.id, { focusBody: shouldTalk });
+          showNoteInEditor(added.id, { focusBody: shouldTalk, focusTitle: !shouldTalk, force: true });
+          renderNotes();
           if (shouldTalk) waitForBodyFocusAndTalk(added.id);
         }, 0);
       }
     }
+
     clearEl(notesPileStage);
     if (!list.length) {
+      notesSplit.hidden = true;
+      noteEditorOverlay.hidden = true;
+      noteEditorOverlay.setAttribute('aria-hidden', 'true');
       $('notesEmpty').hidden = false;
       if (noteSearchQuery) {
         $('notesEmptyText').textContent = 'Nothing found in your notes.';
@@ -2536,72 +2464,41 @@
         $('notesEmptyText').textContent = 'No notes yet.';
         $('btnNotesEmpty').textContent = 'New note';
       }
-    } else {
-      $('notesEmpty').hidden = true;
-      const frag = document.createDocumentFragment();
-      list.forEach((n) => {
-        const parts = splitNoteText(n.text);
-        const titleTrim = parts.title.trim();
-        const bodyTrim = parts.body.trim();
-        const wholeEmpty = !titleTrim && !bodyTrim;
-        const btn = el('button', 'note-sheet' + (n.id === lastThrownNoteId ? ' throwing' : ''));
-        btn.type = 'button';
-        if (!prefersReduced()) {
-          btn.style.transform = 'rotate(' + stableRot(n.id) + 'deg)';
-        }
-        btn.appendChild(el('h3', 'note-sheet-title', titleTrim || 'Untitled note'));
-        if (wholeEmpty) {
-          btn.appendChild(el('p', 'note-sheet-preview', 'Empty sheet — click to write'));
-        } else if (bodyTrim) {
-          btn.appendChild(el('p', 'note-sheet-preview', bodyTrim));
-        }
-        if (n.time) btn.appendChild(el('span', 'note-sheet-time', n.time));
-        btn.addEventListener('click', () => openNoteEditor(n.id));
-        frag.appendChild(btn);
+      return;
+    }
+
+    $('notesEmpty').hidden = true;
+    notesSplit.hidden = false;
+
+    if (!activeNoteId || !list.some((n) => n.id === activeNoteId)) {
+      activeNoteId = list[0].id;
+    }
+
+    const frag = document.createDocumentFragment();
+    list.forEach((n) => {
+      const parts = splitNoteText(n.text);
+      const titleTrim = parts.title.trim();
+      const bodyTrim = parts.body.trim();
+      const isSel = n.id === activeNoteId;
+      const btn = el('button', 'note-sheet' + (isSel ? ' is-selected' : ''));
+      btn.type = 'button';
+      btn.setAttribute('aria-current', String(isSel));
+      const top = el('div', 'note-sheet-top');
+      top.appendChild(el('span', 'note-sheet-title', titleTrim || 'Untitled note'));
+      if (n.time) top.appendChild(el('span', 'note-sheet-time tabular-nums', n.time.slice(11, 16) || n.time));
+      btn.appendChild(top);
+      btn.appendChild(el('p', 'note-sheet-preview', bodyTrim || 'Empty note'));
+      btn.addEventListener('click', () => {
+        if (activeNoteId && activeNoteId !== n.id) flushAutosave('note:' + activeNoteId);
+        showNoteInEditor(n.id, { force: true });
+        renderNotes();
       });
-      notesPileStage.appendChild(frag);
-      lastThrownNoteId = null;
-    }
+      frag.appendChild(btn);
+    });
+    notesPileStage.appendChild(frag);
 
-    // Keep open note editor synced without clobbering focus, autosave, or while app is typing into it
-    if (noteEditorOpen && activeNoteId !== null && !state.noteTalking && state.phase !== 'note') {
-      const note = (state.notes || []).find((n) => n.id === activeNoteId);
-      if (note) {
-        const saveKey = 'note:' + note.id;
-        if (!hasPendingAutosave(saveKey) && document.activeElement !== noteEditTitle && document.activeElement !== noteEditBody) {
-          const parts = splitNoteText(note.text);
-          noteEditTitle.value = parts.title;
-          noteEditBody.value = parts.body;
-        }
-      }
-    }
-  }
-
-  function openNoteEditor(id, opts) {
-    const o = opts || {};
-    const note = (state.notes || []).find((n) => n.id === id);
-    if (!note) return;
-    const alreadyOpenSame = noteEditorOpen && activeNoteId === id;
-    activeNoteId = id;
-    noteEditorOpen = true;
-    if (!alreadyOpenSame || (!state.noteTalking && state.phase !== 'note')) {
-      const parts = splitNoteText(note.text);
-      noteEditTitle.value = parts.title;
-      noteEditBody.value = parts.body;
-    }
-    noteEditorStatus.textContent = '';
-    noteEditorOverlay.classList.remove('crumpling');
-    noteEditorOverlay.hidden = false;
-    noteEditorOverlay.classList.add('open');
-    noteEditorOverlay.setAttribute('aria-hidden', 'false');
-    if (o.focusBody) {
-      noteEditBody.focus();
-      try {
-        const end = noteEditBody.value.length;
-        noteEditBody.setSelectionRange(end, end);
-      } catch (_) {}
-    } else if (!alreadyOpenSame) {
-      noteEditTitle.focus();
+    if (activeNoteId !== null && !state.noteTalking && state.phase !== 'note') {
+      showNoteInEditor(activeNoteId);
     }
   }
 
@@ -2623,13 +2520,12 @@
     requestAnimationFrame(tryStart);
   }
 
-  function triggerSpeakNote(fromSheet) {
+  function triggerSpeakNote() {
     if (state.noteTalking) {
       act('noteTalk', { id: activeNoteId || '' });
       return;
     }
-    if (noteEditorOpen && activeNoteId !== null) {
-      if (fromSheet) runNoteInkRipple();
+    if (activeNoteId !== null) {
       flushAutosave('note:' + activeNoteId);
       waitForBodyFocusAndTalk(activeNoteId);
     } else {
@@ -2648,55 +2544,6 @@
   function scheduleNoteSave() {
     if (activeNoteId === null) return;
     scheduleAutosave('note:' + activeNoteId, saveActiveNoteNow);
-  }
-
-  function closeNoteEditor(shouldSave) {
-    if (!noteEditorOpen) return;
-    const flushed = activeNoteId !== null ? flushAutosave('note:' + activeNoteId) : false;
-    if (shouldSave && activeNoteId !== null && !flushed) {
-      const note = (state.notes || []).find((n) => n.id === activeNoteId);
-      const nextText = joinNoteText(noteEditTitle.value, noteEditBody.value);
-      if (note && note.text !== nextText) saveActiveNoteNow();
-    }
-    noteEditorOpen = false;
-    activeNoteId = null;
-    noteEditorOverlay.classList.remove('open', 'crumpling');
-    noteEditorOverlay.hidden = true;
-    noteEditorOverlay.setAttribute('aria-hidden', 'true');
-  }
-
-  function runNoteInkRipple() {
-    if (prefersReduced() || document.hidden || !noteEditorOpen) return;
-    const ctx = noteInkCanvas.getContext('2d');
-    const rect = noteEditorOverlay.getBoundingClientRect();
-    const w = Math.max(1, Math.floor(rect.width));
-    const h = Math.max(1, Math.floor(rect.height));
-    noteInkCanvas.width = w;
-    noteInkCanvas.height = h;
-    const maxR = Math.hypot(w, h) * 0.45;
-    const t0 = performance.now();
-
-    function step(now) {
-      if (document.hidden || !noteEditorOpen) {
-        ctx.clearRect(0, 0, w, h);
-        rafIds.noteInk = null;
-        return;
-      }
-      const p = Math.max(0, Math.min(1, (now - t0) / 400));
-      const ease = 1 - Math.pow(1 - p, 3);
-      ctx.clearRect(0, 0, w, h);
-      ctx.fillStyle = 'rgba(240, 78, 35, ' + (0.22 * (1 - p)) + ')';
-      ctx.beginPath();
-      ctx.arc(w * 0.5, h * 0.45, 16 + ease * maxR, 0, Math.PI * 2);
-      ctx.fill();
-      if (p < 1) rafIds.noteInk = requestAnimationFrame(step);
-      else {
-        ctx.clearRect(0, 0, w, h);
-        rafIds.noteInk = null;
-      }
-    }
-    if (rafIds.noteInk !== null) cancelAnimationFrame(rafIds.noteInk);
-    rafIds.noteInk = requestAnimationFrame(step);
   }
 
   notesSearch.addEventListener('input', () => {
@@ -2722,18 +2569,23 @@
     act('newNote', { text: '' });
   });
 
-  $('btnSpeakNote').addEventListener('click', () => {
-    triggerSpeakNote(false);
-  });
+  $('btnSpeakNote').addEventListener('click', triggerSpeakNote);
 
   noteEditTitle.addEventListener('input', scheduleNoteSave);
   noteEditBody.addEventListener('input', scheduleNoteSave);
 
-  $('btnNoteDone').addEventListener('click', () => closeNoteEditor(true));
-
-  $('btnNoteSheetSpeak').addEventListener('click', () => {
-    triggerSpeakNote(true);
+  $('btnNoteDone').addEventListener('click', () => {
+    if (activeNoteId === null) return;
+    const flushed = flushAutosave('note:' + activeNoteId);
+    if (!flushed) {
+      const note = (state.notes || []).find((n) => n.id === activeNoteId);
+      const nextText = joinNoteText(noteEditTitle.value, noteEditBody.value);
+      if (note && note.text !== nextText) saveActiveNoteNow();
+    }
+    setStatus(noteEditorStatus, 'Saved', 'note');
   });
+
+  $('btnNoteSheetSpeak').addEventListener('click', triggerSpeakNote);
 
   $('btnNoteCopy').addEventListener('click', () => {
     act('copy', { text: joinNoteText(noteEditTitle.value, noteEditBody.value) });
@@ -2749,6 +2601,7 @@
     }
     lastDeletedNote = Object.assign({}, note);
     const id = note.id;
+    activeNoteId = null;
     act('deleteNote', { id });
     showToast('Note deleted.', {
       bad: false,
@@ -2757,38 +2610,25 @@
         if (lastDeletedNote) {
           const restore = lastDeletedNote;
           lastDeletedNote = null;
-          lastThrownNoteId = restore.id;
+          activeNoteId = restore.id;
           act('restoreNote', { note: restore });
           renderNotes();
         }
       }
     });
-    if (!prefersReduced() && !document.hidden) {
-      noteEditorOverlay.classList.add('crumpling');
-      setTimeout(() => {
-        noteEditorOpen = false;
-        activeNoteId = null;
-        noteEditorOverlay.classList.remove('open', 'crumpling');
-        noteEditorOverlay.hidden = true;
-        noteEditorOverlay.setAttribute('aria-hidden', 'true');
-        renderNotes();
-      }, 280);
-    } else {
-      closeNoteEditor(false);
-      renderNotes();
-    }
+    renderNotes();
   });
 
   $('btnNoteUndo').addEventListener('click', () => {
     if (!lastDeletedNote) return;
     const restore = lastDeletedNote;
     lastDeletedNote = null;
-    lastThrownNoteId = restore.id;
+    activeNoteId = restore.id;
     act('restoreNote', { note: restore });
     renderNotes();
   });
 
-  // ---------------- MY WORDS (NAMES, CORRECTIONS, SNIPPETS, LEAVE OUT) ----------------
+  // ---------------- MY WORDS ----------------
   const wordsInput1 = $('wordsInput1');
   const wordsInput2 = $('wordsInput2');
   const wordsSnippetBody = $('wordsSnippetBody');
@@ -2796,59 +2636,15 @@
   const wordsCorrectedPreview = $('wordsCorrectedPreview');
 
   const WORDS_META = {
-    names: {
-      about: 'Names and special terms spelled your way.',
-      p1: 'Add name…',
-      empty: 'No custom names yet.'
-    },
-    corrections: {
-      about: 'For a word Lekhani keeps getting wrong.',
-      p1: 'What it hears…',
-      p2: 'What to write…',
-      empty: 'No corrections yet.'
-    },
-    snippets: {
-      about: 'Expand a spoken phrase into longer text.',
-      p1: 'Phrase you say…',
-      p2: 'Text it types…',
-      empty: 'No snippets yet.'
-    },
-    apart: {
-      about: 'Words to always leave out (optionally only in one app).',
-      p1: 'Word to leave out…',
-      p2: 'App (optional)…',
-      empty: 'No excluded words.'
-    }
+    names: { about: 'Names and special terms spelled your way.', p1: 'Add name…', empty: 'No custom names yet.' },
+    corrections: { about: 'For a word Lekhani keeps getting wrong.', p1: 'Heard as', p2: 'Write as', empty: 'No corrections yet.' },
+    snippets: { about: 'Expand a spoken phrase into longer text.', p1: 'Phrase you say…', p2: 'Text it types…', empty: 'No snippets yet.' },
+    apart: { about: 'Words to always leave out (optionally only in one app).', p1: 'Word to leave out…', p2: 'App (optional)…', empty: 'No excluded words.' }
   };
 
   function getWordItems(kind) {
     const w = state.words || {};
     return Array.isArray(w[kind]) ? w[kind] : [];
-  }
-
-  function playCorrectionAnim(fromWord, toWord) {
-    clearEl(wordsCorrectedPreview);
-    const chip = el('span', 'word-chip word-strike', fromWord);
-    wordsCorrectedPreview.appendChild(chip);
-    if (prefersReduced() || document.hidden) {
-      clearEl(wordsCorrectedPreview);
-      const done = el('span', 'word-chip', toWord);
-      done.style.borderBottom = '3px solid #F04E23';
-      wordsCorrectedPreview.appendChild(done);
-      wordsCorrectedPreview.appendChild(el('span', 'hint-text', ' — Saved'));
-      return;
-    }
-    setTimeout(() => {
-      chip.style.animation = 'wordDrop 180ms ease forwards';
-      setTimeout(() => {
-        clearEl(wordsCorrectedPreview);
-        const done = el('span', 'word-chip', toWord);
-        done.style.borderBottom = '3px solid #F04E23';
-        done.style.animation = 'wordSpring 300ms cubic-bezier(0.22,1,0.36,1) both';
-        wordsCorrectedPreview.appendChild(done);
-        wordsCorrectedPreview.appendChild(el('span', 'hint-text', ' — Saved'));
-      }, 180);
-    }, 200);
   }
 
   function renderWords() {
@@ -2911,7 +2707,7 @@
         row.appendChild(e1);
         if (e2) row.appendChild(e2);
         const btns = el('div', 'btn-row');
-        const bSave = el('button', 'act-btn compact orange-solid', 'Save');
+        const bSave = el('button', 'btn btn-main', 'Save');
         bSave.type = 'button';
         bSave.addEventListener('click', () => {
           const v1 = e1.value.trim();
@@ -2923,7 +2719,7 @@
           editingWordRow = null;
           act('saveWords', { kind: activeWordsTab, items: next });
         });
-        const bCancel = el('button', 'act-btn compact', 'Cancel');
+        const bCancel = el('button', 'btn btn-normal', 'Cancel');
         bCancel.type = 'button';
         bCancel.addEventListener('click', () => {
           editingWordRow = null;
@@ -2939,10 +2735,10 @@
       const txt = el('div', 'words-row-text');
       if (activeWordsTab === 'names') {
         txt.textContent = String(item);
-      } else if (activeWordsTab === 'corrections') {
-        txt.textContent = (item[0] || '') + '  →  ' + (item[1] || '');
-      } else if (activeWordsTab === 'snippets') {
-        txt.textContent = (item[0] || '') + '  —  ' + (item[1] || '');
+      } else if (activeWordsTab === 'corrections' || activeWordsTab === 'snippets') {
+        txt.appendChild(el('span', 'words-row-heard', item[0] || ''));
+        txt.appendChild(el('span', 'words-row-arrow', '→'));
+        txt.appendChild(el('span', 'words-row-write', item[1] || ''));
       } else {
         txt.textContent = item[0] || '';
         if (item[1]) txt.appendChild(el('span', 'words-row-sub', item[1]));
@@ -2950,13 +2746,13 @@
       row.appendChild(txt);
 
       const btns = el('div', 'btn-row');
-      const bEdit = el('button', 'act-btn compact', 'Edit');
+      const bEdit = el('button', 'btn btn-quiet', 'Edit');
       bEdit.type = 'button';
       bEdit.addEventListener('click', () => {
         editingWordRow = { kind: activeWordsTab, index: idx };
         renderWords();
       });
-      const bDel = el('button', 'act-btn compact danger-outline', 'Remove');
+      const bDel = el('button', 'btn btn-quiet btn-danger', 'Remove');
       bDel.type = 'button';
       bDel.addEventListener('click', () => {
         const next = items.filter((_, i) => i !== idx);
@@ -2994,12 +2790,15 @@
         const written = item[1] || '';
         const count = item[2];
         const row = el('div', 'words-row');
-        const txt = el('div', 'words-row-text', heard + '  →  ' + written);
+        const txt = el('div', 'words-row-text');
+        txt.appendChild(el('span', 'words-row-heard', heard));
+        txt.appendChild(el('span', 'words-row-arrow', '→'));
+        txt.appendChild(el('span', 'words-row-write', written));
         if (count !== undefined && count !== null && Number(count) > 0) {
-          txt.appendChild(el('span', 'words-row-count', '×' + count));
+          txt.appendChild(el('span', 'words-row-count tabular-nums', '×' + count));
         }
         row.appendChild(txt);
-        const btn = el('button', 'act-btn compact orange-solid', 'Learn it');
+        const btn = el('button', 'btn btn-normal', 'Learn it');
         btn.type = 'button';
         btn.addEventListener('click', () => act('acceptWord', { pair: [heard, written] }));
         row.appendChild(btn);
@@ -3016,8 +2815,12 @@
         const heard = item[0] || '';
         const written = item[1] || '';
         const row = el('div', 'words-row');
-        row.appendChild(el('div', 'words-row-text', heard + '  →  ' + written));
-        const btn = el('button', 'act-btn compact danger-outline', 'Forget');
+        const txt = el('div', 'words-row-text');
+        txt.appendChild(el('span', 'words-row-heard', heard));
+        txt.appendChild(el('span', 'words-row-arrow', '→'));
+        txt.appendChild(el('span', 'words-row-write', written));
+        row.appendChild(txt);
+        const btn = el('button', 'btn btn-quiet btn-danger', 'Forget');
         btn.type = 'button';
         btn.addEventListener('click', () => act('unlearnWord', { pair: [heard, written] }));
         row.appendChild(btn);
@@ -3032,7 +2835,7 @@
     tab.addEventListener('click', () => {
       activeWordsTab = tab.dataset.wtab;
       editingWordRow = null;
-      clearEl(wordsCorrectedPreview);
+      wordsCorrectedPreview.textContent = '';
       renderWords();
     });
   });
@@ -3053,7 +2856,9 @@
     wordsInput1.value = '';
     wordsInput2.value = '';
     wordsSnippetBody.value = '';
-    if (activeWordsTab === 'corrections') playCorrectionAnim(v1, v2);
+    if (activeWordsTab === 'corrections') {
+      setStatus(wordsCorrectedPreview, 'Saved: ' + v1 + ' → ' + v2, 'words');
+    }
     act('saveWords', { kind: activeWordsTab, items: next });
     wordsInput1.focus();
   }
@@ -3068,8 +2873,9 @@
     if (e.key === 'Enter') addWordItem();
   });
 
-  // ---------------- STYLE (APPS, EXCEPTIONS, CLEAN-UP, FOUR AI REWRITES) ----------------
+  // ---------------- STYLE ----------------
   const stylePreview = $('stylePreview');
+  const stylePreviewChoices = $('stylePreviewChoices');
   const styleAppsGrid = $('styleAppsGrid');
   const styleApartChoice = $('styleApartChoice');
   const styleApartList = $('styleApartList');
@@ -3114,24 +2920,27 @@
     const apps = Array.isArray(state.styleApps) ? state.styleApps : [];
     const styles = state.styles || {};
 
-    // Preview shows the chosen default/first style description dynamically (no invented names)
-    const firstStyleId = apps.length ? (styles[apps[0].id] || '') : '';
-    const firstChoice = choices.find((c) => c.id === firstStyleId) || choices[0];
-    if (firstChoice) {
-      stylePreview.textContent = firstChoice.name + (firstChoice.about ? ' — ' + firstChoice.about : '');
-      if (firstChoice.id === 'formal') {
-        stylePreview.style.fontWeight = '400';
-        stylePreview.style.letterSpacing = '0.01em';
-      } else if (firstChoice.id === 'light') {
-        stylePreview.style.fontWeight = '700';
-        stylePreview.style.letterSpacing = '-0.01em';
-      } else if (firstChoice.id === 'small') {
-        stylePreview.style.fontWeight = '600';
-        stylePreview.style.letterSpacing = '0';
-      } else {
-        stylePreview.style.fontWeight = '800';
-        stylePreview.style.letterSpacing = '-0.02em';
-      }
+    if (stylePreviewId === null && choices.length) {
+      stylePreviewId = apps.length ? (styles[apps[0].id] || '') : choices[0].id;
+    }
+
+    clearEl(stylePreviewChoices);
+    choices.forEach((c) => {
+      const isSel = c.id === stylePreviewId;
+      const b = el('button', 'seg-btn' + (isSel ? ' active' : ''), c.name);
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', String(isSel));
+      b.addEventListener('click', () => {
+        stylePreviewId = c.id;
+        renderStyle();
+      });
+      stylePreviewChoices.appendChild(b);
+    });
+
+    const activeChoice = choices.find((c) => c.id === stylePreviewId) || choices[0];
+    if (activeChoice) {
+      stylePreview.textContent = activeChoice.about || activeChoice.name;
     } else {
       stylePreview.textContent = 'Choose how your words look in each kind of app.';
     }
@@ -3139,42 +2948,52 @@
     clearEl(styleAppsGrid);
     apps.forEach((appObj) => {
       const row = el('div', 'style-app-row');
-      const head = el('div', 'style-app-head');
-      head.appendChild(el('span', 'style-app-name', appObj.name));
-      if (appObj.about) head.appendChild(el('span', 'hint-text on-dark', appObj.about));
-      row.appendChild(head);
+      const info = el('div', 'style-app-info');
+      const nameRow = el('div', 'style-app-name-row');
+      nameRow.appendChild(svgIcon(appObj.id || 'other'));
+      nameRow.appendChild(el('span', 'style-app-name', appObj.name));
+      info.appendChild(nameRow);
+      if (appObj.about) info.appendChild(el('span', 'hint-text', appObj.about));
+      row.appendChild(info);
 
-      const chipRow = el('div', 'btn-row');
+      const seg = el('div', 'segmented');
+      seg.setAttribute('role', 'radiogroup');
+      seg.setAttribute('aria-label', 'Style for ' + appObj.name);
       choices.forEach((c) => {
         const isAct = (styles[appObj.id] || '') === c.id;
-        const b = el('button', 'style-chip' + (isAct ? ' active' : ''), c.name);
+        const b = el('button', 'seg-btn' + (isAct ? ' active' : ''), c.name);
         b.type = 'button';
         b.title = c.about || '';
-        b.setAttribute('aria-pressed', String(isAct));
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', String(isAct));
         b.addEventListener('click', () => act('saveStyle', { app: appObj.id, id: c.id }));
-        chipRow.appendChild(b);
+        seg.appendChild(b);
       });
-      row.appendChild(chipRow);
+      row.appendChild(seg);
       styleAppsGrid.appendChild(row);
     });
 
-    // Clean-up toggles for whichever style settings exist in state.settings
     const cleanWrap = $('styleCleanSwitches');
     clearEl(cleanWrap);
     let hasClean = false;
     Object.keys(CLEAN_LABELS).forEach((key) => {
       if (Object.prototype.hasOwnProperty.call(state.settings || {}, key)) {
         hasClean = true;
-        const b = el('button', 'act-btn compact');
-        b.type = 'button';
-        toggleBoolBtn(b, CLEAN_LABELS[key], state.settings[key]);
-        b.addEventListener('click', () => act('set', { name: key, value: !state.settings[key] }));
-        cleanWrap.appendChild(b);
+        const row = el('div', 'option-row');
+        row.appendChild(el('span', 'option-label', CLEAN_LABELS[key]));
+        const sw = el('button', 'lk-switch');
+        sw.type = 'button';
+        sw.setAttribute('role', 'switch');
+        sw.setAttribute('aria-label', CLEAN_LABELS[key]);
+        toggleSwitchBtn(sw, state.settings[key]);
+        sw.appendChild(el('span', 'lk-switch-thumb'));
+        sw.addEventListener('click', () => act('set', { name: key, value: !state.settings[key] }));
+        row.appendChild(sw);
+        cleanWrap.appendChild(row);
       }
     });
     $('styleCleanSection').hidden = !hasClean;
 
-    // Exceptions dropdown + list (uses STATE.styleKinds, NOT styleChoices)
     const kinds = Array.isArray(state.styleKinds) ? state.styleKinds : [];
     if (document.activeElement !== styleApartChoice) {
       clearEl(styleApartChoice);
@@ -3191,9 +3010,9 @@
     apart.forEach((pair, idx) => {
       const row = el('div', 'style-apart-row');
       const kindObj = kinds.find((k) => k.id === pair[1]);
-      row.appendChild(el('span', 'shortcut-what', pair[0] + '  →  ' + (kindObj ? kindObj.name : (pair[1] || ''))));
+      row.appendChild(el('span', 'shortcut-what', pair[0] + ' → ' + (kindObj ? kindObj.name : (pair[1] || ''))));
       const btns = el('div', 'btn-row');
-      const sel = el('select', 'field-select dark-select');
+      const sel = el('select', 'field-select');
       sel.setAttribute('aria-label', 'Lekhani treats ' + pair[0] + ' as');
       kinds.forEach((k) => {
         const opt = document.createElement('option');
@@ -3207,7 +3026,7 @@
         next[idx] = [pair[0], sel.value];
         act('saveStyleApart', { items: next });
       });
-      const bDel = el('button', 'act-btn compact', 'Remove');
+      const bDel = el('button', 'btn btn-quiet btn-danger', 'Remove');
       bDel.type = 'button';
       bDel.addEventListener('click', () => {
         const next = apart.filter((_, i) => i !== idx);
@@ -3219,7 +3038,6 @@
       styleApartList.appendChild(row);
     });
 
-    // Four AI rewrites (build once or update non-focused inputs)
     const incoming = Array.isArray(state.rewrites) ? state.rewrites : [];
     for (let i = 0; i < 4; i++) {
       if (incoming[i]) rewriteDrafts[i] = [String(incoming[i][0] || ''), String(incoming[i][1] || '')];
@@ -3228,12 +3046,12 @@
       for (let i = 0; i < 4; i++) {
         const slot = el('div', 'rewrite-slot');
         slot.appendChild(el('div', 'rewrite-key', 'Ctrl+Shift+Alt+' + (i + 1)));
-        const nameIn = el('input', 'field-input light-box');
+        const nameIn = el('input', 'field-input');
         nameIn.type = 'text';
         nameIn.id = 'rewriteName' + i;
         nameIn.placeholder = 'Name';
         nameIn.setAttribute('aria-label', 'Rewrite ' + (i + 1) + ' name');
-        const bodyIn = el('textarea', 'field-textarea light-box');
+        const bodyIn = el('textarea', 'field-textarea');
         bodyIn.id = 'rewriteBody' + i;
         bodyIn.rows = 3;
         bodyIn.placeholder = 'Instruction';
@@ -3271,10 +3089,9 @@
     if (!flushed) saveRewritesNow();
   });
 
-  // ---------------- INSIGHTS (VOICE RINGS FROM state.numbers) ----------------
+  // ---------------- INSIGHTS (3 numbers, bars, by app) ----------------
   const ringsGrid = $('ringsGrid');
   const insightsUnroll = $('insightsUnroll');
-  const insightWaveCanvas = $('insightWaveCanvas');
   const statWords = $('statWords');
   const statSpeed = $('statSpeed');
   const statSaved = $('statSaved');
@@ -3284,101 +3101,18 @@
     if (!n || typeof n !== 'object') return null;
     const days = Array.isArray(n.days) ? n.days : [];
     return {
-      today: n.today !== undefined ? n.today : n.words,
-      total: n.total !== undefined ? n.total : null,
+      words: n.total !== undefined ? n.total : (n.words !== undefined ? n.words : 0),
       speed: n.speed !== undefined ? n.speed : 0,
-      saved: n.savedMinutes !== undefined ? n.savedMinutes : (n.saved !== undefined ? n.saved : 0),
+      saved: n.saved !== undefined ? n.saved : (n.savedMinutes !== undefined ? n.savedMinutes : 0),
       streak: n.streak !== undefined ? n.streak : 0,
       days,
       perApp: n.perApp || null
     };
   }
 
-  function drawRingCanvas(canvas, words, seed, maxWords, isActive) {
-    const ctx = canvas.getContext('2d');
-    const w = canvas.width;
-    const h = canvas.height;
-    const cx = w / 2;
-    const cy = h / 2;
-    ctx.clearRect(0, 0, w, h);
-    ctx.strokeStyle = isActive ? '#F04E23' : '#16181D';
-    ctx.lineWidth = words > 0 ? 1.8 : 1.1;
-    const ratio = maxWords > 0 ? Math.max(0.12, Math.min(1, words / maxWords)) : 0.12;
-    const loops = words > 0 ? Math.max(2, Math.round(2 + ratio * 4)) : 1;
-
-    for (let loop = 0; loop < loops; loop++) {
-      const baseR = 14 + loop * 9;
-      ctx.beginPath();
-      for (let s = 0; s <= 48; s++) {
-        const a = (s / 48) * Math.PI * 2;
-        const wobble = words > 0
-          ? (Math.sin(a * 3 + seed + loop) * (1.8 + ratio * 2) + Math.cos(a * 5 - seed * 0.7) * 1.2)
-          : 0;
-        const r = baseR + wobble;
-        const x = cx + Math.cos(a) * r;
-        const y = cy + Math.sin(a) * r;
-        if (s === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.closePath();
-      ctx.stroke();
-    }
-  }
-
-  function drawUnrollWave(dayObj, summary, seed) {
-    const ctx = insightWaveCanvas.getContext('2d');
-    const w = insightWaveCanvas.width;
-    const h = insightWaveCanvas.height;
-    const targetWords = Number(dayObj.words) || 0;
-    const speedVal = Number(summary.speed) || 0;
-    const savedVal = Number(summary.saved) || 0;
-
-    function paint(ease) {
-      ctx.clearRect(0, 0, w, h);
-      const bars = 68;
-      const stepX = w / bars;
-      ctx.strokeStyle = '#16181D';
-      ctx.lineWidth = 3;
-      ctx.lineCap = 'round';
-      const maxBars = Math.floor(bars * ease);
-      for (let i = 0; i < maxBars; i++) {
-        const x = i * stepX + stepX * 0.5;
-        const amp = (targetWords > 0 ? (0.2 + 0.72 * Math.abs(Math.sin(i * 0.37 + seed) * Math.cos(i * 0.14))) : 0.06) * (h * 0.42);
-        ctx.beginPath();
-        ctx.moveTo(x, h / 2 - amp);
-        ctx.lineTo(x, h / 2 + amp);
-        ctx.stroke();
-      }
-      statWords.textContent = String(Math.round(targetWords * ease));
-      statSpeed.textContent = String(Math.round(speedVal * ease));
-      statSaved.textContent = String(Math.round(savedVal * ease));
-    }
-
-    if (prefersReduced() || document.hidden) {
-      paint(1);
-      return;
-    }
-    if (rafIds.wave !== null) cancelAnimationFrame(rafIds.wave);
-    const t0 = performance.now();
-
-    function step(now) {
-      if (document.hidden) {
-        paint(1);
-        rafIds.wave = null;
-        return;
-      }
-      const p = Math.min(1, (now - t0) / 380);
-      const ease = 1 - Math.pow(1 - p, 3);
-      paint(ease);
-      if (p < 1) rafIds.wave = requestAnimationFrame(step);
-      else rafIds.wave = null;
-    }
-    rafIds.wave = requestAnimationFrame(step);
-  }
-
   function renderInsights() {
     const summary = getNumbersSummary();
-    if (!summary || (!summary.days.length && !summary.today && !summary.total)) {
+    if (!summary || (!summary.days.length && !summary.words)) {
       $('insightsEmpty').hidden = false;
       $('insightsBody').hidden = true;
       return;
@@ -3386,63 +3120,66 @@
     $('insightsEmpty').hidden = true;
     $('insightsBody').hidden = false;
 
+    const hintParts = ['Last ' + (summary.days.length || 14) + ' days'];
+    if (summary.streak > 0) hintParts.push(summary.streak + '-day streak');
+    $('insightsHint').textContent = hintParts.join(' · ');
+
     const totals = $('insightsTotals');
     clearEl(totals);
     const addStat = (label, val) => {
-      const box = el('div');
-      box.appendChild(el('div', 'stat-label', label));
-      box.appendChild(el('div', 'tabular-nums stat-val', String(val)));
+      const box = el('div', 'stat-box');
+      box.appendChild(el('span', 'stat-label', label));
+      box.appendChild(el('span', 'tabular-nums stat-val', String(val)));
       totals.appendChild(box);
     };
-    if (summary.today !== undefined && summary.today !== null) addStat('Words', summary.today);
-    if (summary.total !== null) addStat('Total words', summary.total);
-    addStat('Speed (wpm)', summary.speed);
-    addStat('Time saved (min)', summary.saved);
-    addStat('Streak (days)', summary.streak);
+    addStat('Words', Number(summary.words || 0).toLocaleString());
+    addStat('Speed', String(summary.speed) + ' per minute');
+    addStat('Time saved', String(summary.saved));
 
     const days = summary.days;
     const maxWords = days.reduce((m, d) => Math.max(m, Number(d.words) || 0), 0);
+    if (!activeRingDay && days.length) {
+      let peakDay = days[days.length - 1];
+      days.forEach((d) => {
+        if ((Number(d.words) || 0) >= (Number(peakDay.words) || 0)) peakDay = d;
+      });
+      activeRingDay = peakDay.day;
+    }
+
     clearEl(ringsGrid);
-    days.forEach((d, idx) => {
+    days.forEach((d) => {
+      const w = Number(d.words) || 0;
+      const isPeak = maxWords > 0 && w === maxWords;
       const isAct = activeRingDay === d.day;
-      const btn = el('button', 'ring-btn' + (isAct ? ' unrolled' : ''));
+      const btn = el('button', 'bar-col-btn' + (isAct ? ' is-active' : '') + (isPeak ? ' is-peak' : ''));
       btn.type = 'button';
       btn.setAttribute('aria-pressed', String(isAct));
-      const cv = document.createElement('canvas');
-      cv.width = 144;
-      cv.height = 144;
-      drawRingCanvas(cv, Number(d.words) || 0, idx * 1.13 + 0.7, maxWords, isAct);
-      btn.appendChild(cv);
-      btn.appendChild(el('span', 'ring-day', shortDay(d.day)));
-      btn.appendChild(el('span', 'ring-count', String(d.words || 0)));
+      btn.setAttribute('aria-label', niceDay(d.day) + ': ' + w + ' words');
+
+      const fill = el('span', 'bar-fill');
+      const pct = maxWords > 0 ? Math.max(6, Math.round((w / maxWords) * 140)) : 6;
+      fill.style.height = pct + 'px';
+
+      btn.appendChild(fill);
+      btn.appendChild(el('span', 'bar-day-label', shortDay(d.day)));
       btn.addEventListener('click', () => {
-        if (activeRingDay === d.day) {
-          activeRingDay = '';
-          insightsUnroll.classList.remove('open');
-          $('insightsHint').textContent = 'Click a voice ring to unroll';
-        } else {
-          activeRingDay = d.day;
-          insightsUnroll.classList.add('open');
-          $('insightsHint').textContent = niceDay(d.day) + ' — click again to roll up';
-          $('insightDayLabel').textContent = niceDay(d.day);
-          drawUnrollWave(d, summary, idx * 1.13 + 0.7);
-        }
+        activeRingDay = d.day;
         renderInsights();
       });
       ringsGrid.appendChild(btn);
     });
 
-    if (activeRingDay) {
-      const found = days.find((d) => d.day === activeRingDay);
-      if (found) {
-        insightsUnroll.classList.add('open');
-      } else {
-        activeRingDay = '';
-        insightsUnroll.classList.remove('open');
-      }
+    const selected = days.find((d) => d.day === activeRingDay);
+    if (selected) {
+      $('insightDayLabel').textContent = niceDay(selected.day) + ' · ' + Number(selected.words || 0).toLocaleString() + ' words';
+      statWords.textContent = Number(selected.words || 0).toLocaleString();
+      statSpeed.textContent = String(summary.speed);
+      statSaved.textContent = String(summary.saved);
+      insightsUnroll.classList.add('open');
+    } else {
+      insightsUnroll.classList.remove('open');
     }
 
-    // Per-app stats if provided
     const perAppWrap = $('insightsPerApp');
     const perAppList = $('insightsPerAppList');
     clearEl(perAppList);
@@ -3455,7 +3192,7 @@
         entries.forEach(([k, v]) => {
           const item = el('div', 'simple-item');
           item.appendChild(el('span', '', String(k)));
-          item.appendChild(el('span', 'tabular-nums', String(v)));
+          item.appendChild(el('span', 'simple-item-val tabular-nums', Number(v || 0).toLocaleString() + ' words'));
           perAppList.appendChild(item);
         });
       } else {
@@ -3470,8 +3207,7 @@
 
   // ---------------- SETTINGS ----------------
   const settingsSections = document.querySelectorAll('.settings-section');
-  const micLevelCanvas = $('micLevelCanvas');
-  const lookInkCanvas = $('lookInkCanvas');
+  const micMeter = $('micMeter');
 
   function scrollSettingsSectionToTop(sec) {
     if (!sec) return;
@@ -3509,28 +3245,12 @@
     });
   });
 
-  function drawMicMeter(level) {
-    const ctx = micLevelCanvas.getContext('2d');
-    const w = micLevelCanvas.width;
-    const h = micLevelCanvas.height;
-    ctx.clearRect(0, 0, w, h);
-    const isLight = !effectiveDark();
-    ctx.strokeStyle = isLight ? 'rgba(22, 24, 29, 0.28)' : 'rgba(246, 243, 236, 0.32)';
-    ctx.lineWidth = 4;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(4, h / 2);
-    ctx.lineTo(w - 4, h / 2);
-    ctx.stroke();
-
+  function updateMicMeter(level) {
+    if (!micMeter) return;
+    const segs = micMeter.querySelectorAll('.mic-seg');
     const lvl = Math.max(0, Math.min(1, Number(level) || 0));
-    if (lvl > 0.01) {
-      ctx.strokeStyle = '#F04E23';
-      ctx.beginPath();
-      ctx.moveTo(4, h / 2);
-      ctx.lineTo(4 + (w - 8) * lvl, h / 2);
-      ctx.stroke();
-    }
+    const lit = Math.round(lvl * segs.length);
+    segs.forEach((seg, i) => seg.classList.toggle('is-lit', i < lit));
   }
 
   function formatCapturedShortcut(e) {
@@ -3560,7 +3280,6 @@
     const lists = state.lists || {};
     const mo = state.meetingOptions || {};
 
-    // Speaking
     const modeSel = $('setModeSelect');
     if (document.activeElement !== modeSel) {
       clearEl(modeSel);
@@ -3591,38 +3310,35 @@
     $('btnTestMic').textContent = mic.testing ? 'Testing…' : 'Test';
     $('btnTestMic').classList.toggle('is-busy', !!mic.testing);
     $('micTestText').textContent = mic.text || '';
-    drawMicMeter(mic.testing ? currentLevel : 0);
+    updateMicMeter(mic.testing ? currentLevel : 0);
 
-    toggleBoolBtn($('swLiveWords'), 'Show words while speaking', s.live);
-    toggleBoolBtn($('swPressEnter'), 'Say "press enter"', s.say_enter);
-    toggleBoolBtn($('swQuietApps'), 'Mute other sound', s.quiet);
+    toggleSwitchBtn($('swLiveWords'), s.live);
+    toggleSwitchBtn($('swPressEnter'), s.say_enter);
+    toggleSwitchBtn($('swQuietApps'), s.quiet);
 
-    // Server
     $('serverChoiceRow').hidden = !lists.hasServer;
-    $('btnServerCloud').classList.toggle('solid', !s.only_here);
-    $('btnServerLocal').classList.toggle('solid', !!s.only_here);
+    $('btnServerCloud').classList.toggle('active', !s.only_here);
+    $('btnServerLocal').classList.toggle('active', !!s.only_here);
     $('serverDesc').textContent = lists.hasServer && !s.only_here
       ? 'Uses your server when reachable, and falls back to this laptop offline.'
       : (lists.hasServer
-        ? lists.strong ? 'Speech stays on this laptop, with the accurate model.' : 'Speech stays on this laptop. Only Try again sends that one recording to your server.'
+        ? (lists.strong ? 'Speech stays on this laptop, with the accurate model.' : 'Speech stays on this laptop. Only Try again sends that one recording to your server.')
         : 'Speech stays on this laptop and works without internet.');
     if (document.activeElement !== $('setIdleMinutes') && s.idle_minutes !== undefined) {
       $('setIdleMinutes').value = String(s.idle_minutes);
     }
 
-    // Look
     const curTheme = s.theme || '';
     document.querySelectorAll('[data-look]').forEach((b) => {
-      b.classList.toggle('solid', b.dataset.look === curTheme);
-      b.setAttribute('aria-pressed', String(b.dataset.look === curTheme));
+      const actv = b.dataset.look === curTheme;
+      b.classList.toggle('active', actv);
+      b.setAttribute('aria-pressed', String(actv));
     });
 
-    // Pill and startup
-    toggleBoolBtn($('swShowPill'), 'Keep pill on screen', s.show_pill);
-    toggleBoolBtn($('swSounds'), 'Beep when listening', s.sounds);
-    toggleBoolBtn($('swStartup'), 'Start with Windows', s.startup);
+    toggleSwitchBtn($('swShowPill'), s.show_pill);
+    toggleSwitchBtn($('swSounds'), s.sounds);
+    toggleSwitchBtn($('swStartup'), s.startup);
 
-    // Shortcuts
     const keySel = $('setKeySelect');
     if (document.activeElement !== keySel) {
       clearEl(keySel);
@@ -3638,7 +3354,7 @@
     const recBtn = $('btnRecordKey');
     const recording = !!state.recordingKey;
     if (recBtn.classList.contains('is-recording') && !recording) keyRecordedAt = performance.now();
-    recBtn.textContent = recording ? 'Press it now (Esc stops)' : 'Press a key...';
+    recBtn.textContent = recording ? 'Press it now (Esc stops)' : 'Press a key…';
     recBtn.setAttribute('aria-pressed', String(recording));
     recBtn.classList.toggle('is-recording', recording);
 
@@ -3666,7 +3382,7 @@
         row.appendChild(cap);
         row.appendChild(el('span', 'shortcut-what', sc.what + (sc.taken ? ' (taken by another app)' : '')));
         if (sc.changed) {
-          const defBtn = el('button', 'act-btn compact', 'Default');
+          const defBtn = el('button', 'btn btn-normal', 'Default');
           defBtn.type = 'button';
           defBtn.title = sc.standard || '';
           defBtn.addEventListener('click', () => act('resetShortcut', { action: sc.action }));
@@ -3685,28 +3401,29 @@
       fkList.appendChild(row);
     });
 
-    // Meetings and Drive
     const drv = state.drive || { connected: false, text: '' };
     $('settingsDriveText').textContent = drv.text || '';
     $('btnDriveConnect').textContent = drv.connected ? 'Google Drive settings' : 'Connect Google Drive';
     const autoLabel = s.auto_meeting === 'start' ? 'Auto' : s.auto_meeting === 'ask' ? 'Remind' : 'Off';
     $('swSettingsAutoMeeting').textContent = 'Call notes: ' + autoLabel;
     $('swSettingsAutoMeeting').setAttribute('aria-pressed', String(s.auto_meeting === 'start'));
-    toggleBoolBtn($('swSettingsMeetingPc'), 'Write down PC sound', s.meeting_pc);
+    toggleSwitchBtn($('swSettingsMeetingPc'), s.meeting_pc);
     $('swSettingsDriveSave').hidden = !mo.drive;
-    toggleBoolBtn($('swSettingsDriveSave'), 'Save notes to Drive', s.drive);
+    $('swSettingsDriveSaveRow').hidden = !mo.drive;
+    toggleSwitchBtn($('swSettingsDriveSave'), s.drive);
     $('swSettingsDriveAll').hidden = !mo.drive;
-    toggleBoolBtn($('swSettingsDriveAll'), 'Save dictations & notes to Drive', s.drive_all);
+    $('swSettingsDriveAllRow').hidden = !mo.drive;
+    toggleSwitchBtn($('swSettingsDriveAll'), s.drive_all);
     $('swSettingsTelegram').hidden = !mo.telegram;
-    toggleBoolBtn($('swSettingsTelegram'), 'Send notes to Telegram', s.telegram);
+    $('swSettingsTelegramRow').hidden = !mo.telegram;
+    toggleSwitchBtn($('swSettingsTelegram'), s.telegram);
     $('settingsFolderText').textContent = mo.folder ? ('Copy folder: ' + mo.folder) : 'No extra copy in a folder.';
     $('btnSettingsNoFolder').hidden = !mo.folder;
-    toggleBoolBtn($('swSettingsLearnVoice'), 'Know my voice', s.learn_voice);
+    toggleSwitchBtn($('swSettingsLearnVoice'), s.learn_voice);
     $('btnSettingsForgetVoice').hidden = !(s.learn_voice || mo.voiceKnown);
 
-    // Data and about
     $('settingsPrivacy').textContent = state.privacy || '';
-    toggleBoolBtn($('swKeepHistory'), 'Keep dictations on this PC', state.keepHistory !== false && s.keep_history !== false);
+    toggleSwitchBtn($('swKeepHistory'), state.keepHistory !== false && s.keep_history !== false);
     const sv = $('settingsVersion');
     sv.textContent = state.version ? ('Version ' + state.version) : '';
     sv.hidden = !state.version;
@@ -3728,44 +3445,7 @@
 
   document.querySelectorAll('[data-look]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const nextTheme = btn.dataset.look;
-      const targetDark = nextTheme === 'dark' ? true : nextTheme === 'light' ? false : !!darkSchemeMQ.matches;
-      const bgTarget = targetDark ? '#16181D' : '#F6F3EC';
-      act('set', { name: 'theme', value: nextTheme });
-
-      if (prefersReduced() || document.hidden) return;
-      const ctx = lookInkCanvas.getContext('2d');
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      lookInkCanvas.width = w;
-      lookInkCanvas.height = h;
-      const rBtn = btn.getBoundingClientRect();
-      const ox = rBtn.left + rBtn.width / 2;
-      const oy = rBtn.top + rBtn.height / 2;
-      const maxR = Math.hypot(w, h);
-      const t0 = performance.now();
-
-      function step(now) {
-        if (document.hidden) {
-          ctx.clearRect(0, 0, w, h);
-          rafIds.look = null;
-          return;
-        }
-        const p = Math.max(0, Math.min(1, (now - t0) / 340));
-        const ease = 1 - Math.pow(1 - p, 3);
-        ctx.clearRect(0, 0, w, h);
-        ctx.fillStyle = bgTarget;
-        ctx.beginPath();
-        ctx.arc(ox, oy, 12 + ease * maxR, 0, Math.PI * 2);
-        ctx.fill();
-        if (p < 1) rafIds.look = requestAnimationFrame(step);
-        else {
-          ctx.clearRect(0, 0, w, h);
-          rafIds.look = null;
-        }
-      }
-      if (rafIds.look !== null) cancelAnimationFrame(rafIds.look);
-      rafIds.look = requestAnimationFrame(step);
+      act('set', { name: 'theme', value: btn.dataset.look });
     });
   });
 
@@ -3786,8 +3466,8 @@
     if (!pillDragging) return;
     const stageR = pillStage.getBoundingClientRect();
     const pillR = smallBarPill.getBoundingClientRect();
-    const nx = Math.max(6, Math.min(stageR.width - pillR.width - 6, e.clientX - stageR.left - pillOffX));
-    const ny = Math.max(6, Math.min(stageR.height - pillR.height - 6, e.clientY - stageR.top - pillOffY));
+    const nx = Math.max(8, Math.min(stageR.width - pillR.width - 8, e.clientX - stageR.left - pillOffX));
+    const ny = Math.max(8, Math.min(stageR.height - pillR.height - 8, e.clientY - stageR.top - pillOffY));
     smallBarPill.style.left = nx + 'px';
     smallBarPill.style.top = ny + 'px';
   });
@@ -3813,6 +3493,7 @@
   window.addEventListener('mousedown', blockMouseDuringKeyRecord, true);
   window.addEventListener('mouseup', blockMouseDuringKeyRecord, true);
   window.addEventListener('auxclick', blockMouseDuringKeyRecord, true);
+
   $('btnDriveConnect').addEventListener('click', () => act('driveSetup'));
   $('btnSettingsGoMeetings').addEventListener('click', () => goToPage(PAGE_ID_TO_IDX.meetings));
   $('swSettingsAutoMeeting').addEventListener('click', () => {
@@ -3870,15 +3551,25 @@
     }
   }
 
+  // Global click closes More dropdowns
+  document.addEventListener('click', () => {
+    closeAllMoreMenus();
+  });
+
   // ---------------- ESC KEY LAYERED CLOSE ----------------
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    if (state.recordingKey || performance.now() - keyRecordedAt < 600) {  // the app hears Esc too, often before the page does
+    if (state.recordingKey || performance.now() - keyRecordedAt < 600) {
       e.preventDefault();
       return;
     }
     if (!confirmOverlay.hidden) { closeConfirm(false); e.preventDefault(); return; }
-    if (menuOpen) { closeMenu(); e.preventDefault(); return; }
+    if (homeMoreOpen || meetingMoreOpen || todayListMoreId !== null) {
+      closeAllMoreMenus();
+      e.preventDefault();
+      return;
+    }
+    if (menuOpen) { closeMenu(true); e.preventDefault(); return; }
     if (speakOpen) {
       speakRequestedFromPage = false;
       awaitingNewEntry = false;
@@ -3893,19 +3584,21 @@
       e.preventDefault();
       return;
     }
-    if (noteEditorOpen) { closeNoteEditor(true); e.preventDefault(); return; }
     if (currentPage === PAGE_ID_TO_IDX.home && (homeCorrectMode || homeFullEditOpen || homeRetryOpen)) {
       homeCorrectMode = false;
       homeFullEditOpen = false;
       homeRetryOpen = false;
+      homeSelectedWordIdx = -1;
       renderHome();
       e.preventDefault();
       return;
     }
-    if (currentPage === PAGE_ID_TO_IDX.today && (todayCorrectOpen || todayRetryOpen)) {
+    if (currentPage === PAGE_ID_TO_IDX.today && (todayCorrectOpen || todayRetryOpen || todayListCorrectId !== null || todayListRetryId !== null)) {
       todayCorrectOpen = false;
       todayRetryOpen = false;
-      renderTodayDetailOnly();
+      todayListCorrectId = null;
+      todayListRetryId = null;
+      renderToday();
       e.preventDefault();
       return;
     }
@@ -3935,21 +3628,13 @@
     }
   });
 
-  // Stop animations when hidden; re-sync cleanly when visible
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      cancelAllRafs();
+      stopSpeakBars();
     } else {
       syncSpeakUI();
-      if (speakOpen) drawSpeakCanvas();
       renderCurrentPage();
     }
-  });
-
-  window.addEventListener('resize', () => {
-    if (menuOpen) runMenuInkDrop();
-    if (speakOpen) drawSpeakCanvas();
-    if (currentPage === PAGE_ID_TO_IDX.today && todayViewMode === 'clock' && !todaySearch.value.trim()) drawDayClock();
   });
 
   if (darkSchemeMQ && typeof darkSchemeMQ.addEventListener === 'function') {
@@ -3967,30 +3652,28 @@
         state[k] = msg.state[k];
       });
       applyPagePalette();
+      renderHomeModes();
       syncSpeakUI();
       renderCurrentPage();
-      // Also update home badge/update buttons even when on another page
       $('btnUpdateHome').hidden = !state.update;
       $('btnUpdateSettings').hidden = !state.update;
     }
 
     if (typeof msg.level === 'number') {
       currentLevel = Math.max(0, Math.min(1, msg.level));
-      if (!document.hidden) {
-        if (speakOpen && speakFloodProgress >= 0.99 && (state.phase === 'recording' || state.phase === 'free')) {
-          drawSpeakCanvas();
-        }
-        if (currentPage === PAGE_ID_TO_IDX.settings && state.mic && state.mic.testing) {
-          drawMicMeter(currentLevel);
-          if (micDecayTimer) clearTimeout(micDecayTimer);
-          micDecayTimer = setTimeout(() => drawMicMeter(0), 220);
-        }
+      if (!document.hidden && currentPage === PAGE_ID_TO_IDX.settings && state.mic && state.mic.testing) {
+        updateMicMeter(currentLevel);
+        if (micDecayTimer) clearTimeout(micDecayTimer);
+        micDecayTimer = setTimeout(() => updateMicMeter(0), 220);
       }
     }
 
     if (typeof msg.live === 'string') {
       liveWords = msg.live;
-      if (speakOpen) speakLive.textContent = liveWords;
+      if (speakOpen) {
+        speakLive.textContent = liveWords;
+        speakLiveWrap.scrollTop = speakLiveWrap.scrollHeight;
+      }
     }
 
     if (typeof msg.tell === 'string' && msg.tell) {
@@ -4000,7 +3683,7 @@
     if (typeof msg.go === 'string') {
       const idx = PAGE_ID_TO_IDX[msg.go];
       if (idx !== undefined) {
-        if (menuOpen) closeMenu();
+        if (menuOpen) closeMenu(false);
         goToPage(idx);
         if (msg.id) {
           if (msg.go === 'meetings') {
@@ -4009,7 +3692,8 @@
             const shouldTalk = awaitingNewNoteForTalk;
             awaitingNewNoteForTalk = false;
             awaitingNewNote = false;
-            openNoteEditor(msg.id, { focusBody: shouldTalk });
+            showNoteInEditor(msg.id, { focusBody: shouldTalk, force: true });
+            renderNotes();
             if (shouldTalk) waitForBodyFocusAndTalk(msg.id);
           } else if (msg.go === 'settings') {
             expandSettingsSection(msg.id);
@@ -4052,7 +3736,7 @@
           askAllPassages.hidden = !passages;
           clearEl(askAllSources);
           (Array.isArray(msg.sources) ? msg.sources : []).forEach((src) => {
-            const b = el('button', 'act-btn compact', (src.title || 'Meeting') + (src.date ? ' (' + src.date + ')' : ''));
+            const b = el('button', 'btn btn-normal', (src.title || 'Meeting') + (src.date ? ' (' + src.date + ')' : ''));
             b.type = 'button';
             b.addEventListener('click', () => act('openMeeting', { id: src.id }));
             askAllSources.appendChild(b);
